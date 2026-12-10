@@ -10,6 +10,7 @@ import com.example.data.local.TradingDatabase
 import com.example.data.remote.AssetRecommendationDto
 import com.example.data.remote.BacktestRequestDto
 import com.example.data.remote.BacktestResultDto
+import com.example.data.remote.BrokerSessionResponseDto
 import com.example.data.remote.CandleDto
 import com.example.data.remote.HealthDto
 import com.example.data.remote.IndicatorSnapshotDto
@@ -26,6 +27,7 @@ import com.example.domain.AccountMode
 import com.example.domain.ConnectionState
 import com.example.domain.RealModeChecklist
 import com.example.domain.VaultSnapshot
+import com.example.security.IqSessionEncryptedStore
 import com.example.security.KeystoreVault
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -38,6 +40,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 
+data class BrokerAuthUiState(
+    val status: String = "SIGNED_OUT",
+    val maskedEmail: String = "",
+    val maskedSession: String = "",
+    val challengeId: String? = null,
+    val biometricUnlockEnabled: Boolean = false,
+    val hasSavedEncryptedSession: Boolean = false,
+    val sessionLocked: Boolean = false,
+    val message: String = "ยังไม่ได้ลงชื่อเข้าใช้บัญชี IQ Option",
+)
+
 data class TradingUiState(
     val selectedSymbol: String = "EURUSD-OTC",
     val selectedTimeframe: String = "1m",
@@ -46,9 +59,10 @@ data class TradingUiState(
     val expirySeconds: Int = 60,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val wsSignalsConnected: Boolean = false,
-    val statusBanner: String = "กรุณาเชื่อมต่อ Custom Python FastAPI Server ในแท็บ P&L & GitHub -> Connection",
+    val statusBanner: String = "กรุณาเชื่อมต่อ Custom Python FastAPI Server ในแท็บ Hub -> Server",
     val health: HealthDto? = null,
     val marketStatus: MarketStatusDto? = null,
+    val brokerAuth: BrokerAuthUiState = BrokerAuthUiState(),
     val candles: List<CandleDto> = emptyList(),
     val indicators: IndicatorSnapshotDto? = null,
     val currentSignal: SignalDto? = null,
@@ -70,7 +84,8 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
 
     private val db = TradingDatabase.getInstance(application)
     private val vault = KeystoreVault(application)
-    private val repository = TradingRepository(db, vault)
+    private val iqSessionStore = IqSessionEncryptedStore(application)
+    private val repository = TradingRepository(db, vault, iqSessionStore)
 
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val signalAdapter = moshi.adapter(SignalDto::class.java)
@@ -102,6 +117,30 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
     private var activeSignalWs: WebSocket? = null
 
     init {
+        val savedSession = repository.getSavedIqSession()
+        val biometricEnabled = repository.isBiometricUnlockEnabled()
+        if (savedSession != null) {
+            _uiState.update {
+                it.copy(
+                    brokerAuth = it.brokerAuth.copy(
+                        maskedEmail = savedSession.maskedEmail,
+                        maskedSession = savedSession.maskedSession,
+                        biometricUnlockEnabled = biometricEnabled,
+                        hasSavedEncryptedSession = true,
+                        sessionLocked = biometricEnabled,
+                        message = if (biometricEnabled) {
+                            "มี Session ที่เข้ารหัสไว้ — กดปลดล็อกด้วย Biometrics เพื่อกู้คืนโดยไม่ต้องกรอกรหัสผ่าน"
+                        } else {
+                            "พบ Session ที่บันทึกไว้ (${savedSession.maskedEmail})"
+                        },
+                    )
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(brokerAuth = it.brokerAuth.copy(biometricUnlockEnabled = biometricEnabled))
+            }
+        }
         viewModelScope.launch {
             val url = vault.getServerUrl()
             if (url.isNotBlank()) {
@@ -166,6 +205,7 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
                 refreshRecommendedAssets()
                 refreshStrategiesAndMl()
                 refreshRiskAndPerformance()
+                refreshBrokerSession()
                 reconnectSignalStream()
             }.onFailure { err ->
                 _uiState.update {
@@ -466,6 +506,165 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
                 .onSuccess { url -> _uiState.update { it.copy(actionMessage = "อัปโหลดขึ้น GitHub สำเร็จ: $url") } }
                 .onFailure { err -> _uiState.update { it.copy(actionMessage = "GitHub Export ล้มเหลว: ${err.message}") } }
             _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun setBiometricUnlockEnabled(enabled: Boolean) {
+        repository.setBiometricUnlockEnabled(enabled)
+        _uiState.update { state ->
+            state.copy(
+                brokerAuth = state.brokerAuth.copy(
+                    biometricUnlockEnabled = enabled,
+                    sessionLocked = enabled && state.brokerAuth.hasSavedEncryptedSession && state.brokerAuth.status != "VERIFIED",
+                ),
+                actionMessage = if (enabled) "เปิด Biometric Unlock สำหรับกู้คืน Session แล้ว" else "ปิด Biometric Unlock แล้ว",
+            )
+        }
+    }
+
+    fun signInBroker(email: String, password: String) {
+        if (email.isBlank() || password.isBlank()) {
+            _uiState.update { it.copy(actionMessage = "กรุณากรอก Email และ Password ของ IQ Option") }
+            return
+        }
+        if (_uiState.value.connectionState != ConnectionState.CONNECTED) {
+            _uiState.update { it.copy(actionMessage = "กรุณาเชื่อมต่อ Python FastAPI Server ก่อนลงชื่อเข้าใช้ IQ Option") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    brokerAuth = it.brokerAuth.copy(status = "AUTHENTICATING", message = "กำลังตรวจสอบสิทธิ์ผ่าน FastAPI Bridge..."),
+                )
+            }
+            repository.signInBroker(email, password)
+                .onSuccess(::applyBrokerSessionResponse)
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            brokerAuth = it.brokerAuth.copy(status = "ERROR", message = err.message ?: "Login failed"),
+                            actionMessage = "ลงชื่อเข้าใช้ไม่สำเร็จ: ${err.message}",
+                        )
+                    }
+                }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun verifyBroker2Fa(email: String, code: String) {
+        val challengeId = _uiState.value.brokerAuth.challengeId
+        if (challengeId.isNullOrBlank() || code.isBlank()) {
+            _uiState.update { it.copy(actionMessage = "กรุณากรอกรหัสยืนยัน 2FA") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            repository.verifyBroker2Fa(email, challengeId, code)
+                .onSuccess(::applyBrokerSessionResponse)
+                .onFailure { err ->
+                    _uiState.update { it.copy(actionMessage = "ยืนยัน 2FA ล้มเหลว: ${err.message}") }
+                }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun restoreBrokerSessionAfterBiometrics() {
+        if (_uiState.value.connectionState != ConnectionState.CONNECTED) {
+            _uiState.update { it.copy(actionMessage = "ปลดล็อก Biometric สำเร็จ แต่ยังไม่ได้เชื่อมต่อ FastAPI Server") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            repository.restoreBrokerSessionFromStore()
+                .onSuccess(::applyBrokerSessionResponse)
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            brokerAuth = it.brokerAuth.copy(
+                                status = "ERROR",
+                                hasSavedEncryptedSession = repository.getSavedIqSession() != null,
+                                message = err.message ?: "กู้คืน Session ไม่สำเร็จ",
+                            ),
+                            actionMessage = err.message,
+                        )
+                    }
+                }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun refreshBrokerSession() {
+        if (_uiState.value.connectionState != ConnectionState.CONNECTED) return
+        viewModelScope.launch {
+            repository.fetchBrokerSession().onSuccess { res ->
+                val saved = repository.getSavedIqSession()
+                _uiState.update { state ->
+                    state.copy(
+                        brokerAuth = state.brokerAuth.copy(
+                            status = res.status,
+                            maskedEmail = res.emailMasked.ifBlank { saved?.maskedEmail.orEmpty() },
+                            maskedSession = saved?.maskedSession.orEmpty(),
+                            challengeId = res.challengeId,
+                            hasSavedEncryptedSession = saved != null,
+                            sessionLocked = state.brokerAuth.biometricUnlockEnabled && saved != null && res.status != "VERIFIED",
+                            message = res.message,
+                        ),
+                        realModeChecklist = state.realModeChecklist.copy(brokerSessionVerified = res.realVerified),
+                    )
+                }
+            }
+        }
+    }
+
+    fun signOutBroker() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            repository.signOutBroker().onSuccess { res ->
+                _uiState.update { state ->
+                    state.copy(
+                        accountMode = AccountMode.PRACTICE,
+                        brokerAuth = BrokerAuthUiState(
+                            status = res.status,
+                            biometricUnlockEnabled = state.brokerAuth.biometricUnlockEnabled,
+                            hasSavedEncryptedSession = false,
+                            sessionLocked = false,
+                            message = res.message,
+                        ),
+                        realModeChecklist = state.realModeChecklist.copy(
+                            brokerSessionVerified = false,
+                            userExplicitlyConfirmed = false,
+                        ),
+                        actionMessage = res.message,
+                    )
+                }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    private fun applyBrokerSessionResponse(res: BrokerSessionResponseDto) {
+        val saved = repository.getSavedIqSession()
+        _uiState.update { state ->
+            val updatedMarket = state.marketStatus?.copy(
+                practiceBalance = res.practiceBalance,
+                realBalance = res.realBalance,
+                realVerified = res.realVerified,
+            )
+            state.copy(
+                marketStatus = updatedMarket,
+                brokerAuth = state.brokerAuth.copy(
+                    status = res.status,
+                    maskedEmail = res.emailMasked.ifBlank { saved?.maskedEmail.orEmpty() },
+                    maskedSession = saved?.maskedSession.orEmpty(),
+                    challengeId = res.challengeId,
+                    hasSavedEncryptedSession = saved != null,
+                    sessionLocked = false,
+                    message = res.message,
+                ),
+                realModeChecklist = state.realModeChecklist.copy(brokerSessionVerified = res.realVerified),
+                actionMessage = res.message.ifBlank { null },
+            )
         }
     }
 

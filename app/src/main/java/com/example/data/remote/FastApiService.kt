@@ -88,6 +88,21 @@ interface FastApiService {
 
     @POST("api/v1/ml/rollback")
     suspend fun rollbackMlModel(): MLModelStatusDto
+
+    @GET("api/v1/broker/session")
+    suspend fun getBrokerSession(): BrokerSessionResponseDto
+
+    @POST("api/v1/broker/login")
+    suspend fun loginBroker(@Body request: BrokerLoginRequestDto): BrokerSessionResponseDto
+
+    @POST("api/v1/broker/2fa")
+    suspend fun verifyBroker2Fa(@Body request: Broker2FARequestDto): BrokerSessionResponseDto
+
+    @POST("api/v1/broker/restore")
+    suspend fun restoreBrokerSession(@Body request: BrokerSessionRestoreRequestDto): BrokerSessionResponseDto
+
+    @POST("api/v1/broker/logout")
+    suspend fun logoutBroker(): BrokerSessionResponseDto
 }
 
 class FastApiClientFactory {

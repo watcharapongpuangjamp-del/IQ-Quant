@@ -288,3 +288,34 @@ data class MLModelStatusDto(
     @Json(name = "rollback_available_version") val rollbackAvailableVersion: String? = null,
     @Json(name = "last_trained_at") val lastTrainedAt: String,
 )
+
+@JsonClass(generateAdapter = true)
+data class BrokerLoginRequestDto(
+    val email: String,
+    val password: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class Broker2FARequestDto(
+    @Json(name = "challenge_id") val challengeId: String,
+    val code: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class BrokerSessionRestoreRequestDto(
+    val email: String,
+    @Json(name = "session_token") val sessionToken: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class BrokerSessionResponseDto(
+    val status: String = "SIGNED_OUT",
+    @Json(name = "email_masked") val emailMasked: String = "",
+    @Json(name = "session_token") val sessionToken: String? = null,
+    @Json(name = "challenge_id") val challengeId: String? = null,
+    @Json(name = "practice_balance") val practiceBalance: Double = 0.0,
+    @Json(name = "real_balance") val realBalance: Double = 0.0,
+    @Json(name = "real_verified") val realVerified: Boolean = false,
+    val message: String = "",
+)
+

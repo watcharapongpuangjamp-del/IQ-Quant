@@ -319,3 +319,38 @@ class MLModelStatus(BaseModel):
     is_degraded: bool
     rollback_available_version: Optional[str] = None
     last_trained_at: str
+
+
+class BrokerAuthStatus(str, Enum):
+    SIGNED_OUT = "SIGNED_OUT"
+    AWAITING_2FA = "AWAITING_2FA"
+    VERIFIED = "VERIFIED"
+    BRIDGE_UNCONFIGURED = "BRIDGE_UNCONFIGURED"
+    ERROR = "ERROR"
+
+
+class BrokerLoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=4, max_length=256)
+
+
+class Broker2FARequest(BaseModel):
+    challenge_id: str = Field(min_length=2, max_length=128)
+    code: str = Field(min_length=4, max_length=12)
+
+
+class BrokerSessionRestoreRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    session_token: str = Field(min_length=6, max_length=1024)
+
+
+class BrokerSessionResponse(BaseModel):
+    status: BrokerAuthStatus
+    email_masked: str = ""
+    session_token: Optional[str] = None
+    challenge_id: Optional[str] = None
+    practice_balance: float = 0.0
+    real_balance: float = 0.0
+    real_verified: bool = False
+    message: str = ""
+

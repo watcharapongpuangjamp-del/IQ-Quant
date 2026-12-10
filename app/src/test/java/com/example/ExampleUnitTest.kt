@@ -2,16 +2,19 @@ package com.example
 
 import com.example.data.remote.AssetRecommendationDto
 import com.example.data.remote.BacktestResultDto
+import com.example.data.remote.BrokerSessionResponseDto
 import com.example.data.remote.FastApiClientFactory
 import com.example.data.remote.OrderRecordDto
 import com.example.data.remote.SignalDto
 import com.example.domain.RealModeChecklist
+import com.example.security.IqSessionEncryptedStore
 import com.example.security.KeystoreVault
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -159,5 +162,69 @@ class ExampleUnitTest {
         val bt = moshi.adapter(BacktestResultDto::class.java).fromJson(btJson)
         assertNotNull(bt)
         assertEquals(0.64, bt!!.winRate, 0.0001)
+    }
+
+    @Test
+    fun `iqSessionEncryptedStore maskEmail redacts emails consistently`() {
+        assertEquals("", IqSessionEncryptedStore.maskEmail(""))
+        assertEquals("***", IqSessionEncryptedStore.maskEmail("invalid"))
+        assertEquals("a***@b.com", IqSessionEncryptedStore.maskEmail("a@b.com"))
+        assertEquals("tr***@iqoption.com", IqSessionEncryptedStore.maskEmail("  trader@iqoption.com  "))
+    }
+
+    @Test
+    fun `moshi adapter parses BrokerSessionResponseDto for 2FA verified and unconfigured states`() {
+        val adapter = moshi.adapter(BrokerSessionResponseDto::class.java)
+
+        val twoFa = adapter.fromJson(
+            """
+            {
+              "status": "AWAITING_2FA",
+              "email_masked": "tr***@iqoption.com",
+              "challenge_id": "chl-991",
+              "practice_balance": 0.0,
+              "real_balance": 0.0,
+              "real_verified": false,
+              "message": "Enter 2FA code"
+            }
+            """.trimIndent(),
+        )
+        assertNotNull(twoFa)
+        assertEquals("AWAITING_2FA", twoFa!!.status)
+        assertEquals("chl-991", twoFa.challengeId)
+        assertFalse(twoFa.realVerified)
+
+        val verified = adapter.fromJson(
+            """
+            {
+              "status": "VERIFIED",
+              "email_masked": "tr***@iqoption.com",
+              "session_token": "tok_secret_123456",
+              "practice_balance": 10000.0,
+              "real_balance": 250.5,
+              "real_verified": true,
+              "message": "Authenticated"
+            }
+            """.trimIndent(),
+        )
+        assertNotNull(verified)
+        assertEquals("VERIFIED", verified!!.status)
+        assertEquals("tok_secret_123456", verified.sessionToken)
+        assertEquals(10000.0, verified.practiceBalance, 0.001)
+        assertEquals(250.5, verified.realBalance, 0.001)
+        assertTrue(verified.realVerified)
+
+        val unconfigured = adapter.fromJson(
+            """
+            {
+              "status": "BRIDGE_UNCONFIGURED",
+              "message": "IQ_OPTION_BRIDGE_URL is not configured"
+            }
+            """.trimIndent(),
+        )
+        assertNotNull(unconfigured)
+        assertEquals("BRIDGE_UNCONFIGURED", unconfigured!!.status)
+        assertNull(unconfigured.sessionToken)
+        assertFalse(unconfigured.realVerified)
     }
 }

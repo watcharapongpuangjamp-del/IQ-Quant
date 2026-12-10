@@ -10,13 +10,16 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.OrderEntity
 import com.example.data.local.TradingDatabase
+import com.example.security.IqSessionEncryptedStore
 import com.example.security.KeystoreVault
 import com.example.ui.IqQuantAppShell
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -91,6 +94,31 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `iqSessionEncryptedStore saves email session and biometric toggle without password keys`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = IqSessionEncryptedStore(context)
+        store.clearSession()
+        store.setBiometricUnlockEnabled(false)
+
+        store.saveSession("trader@iqoption.com", "sess_live_token_abc123")
+        store.setBiometricUnlockEnabled(true)
+
+        val saved = store.getSavedSession()
+        assertEquals("trader@iqoption.com", saved?.email)
+        assertEquals("tr***@iqoption.com", saved?.maskedEmail)
+        assertTrue(store.hasSavedSession())
+        assertTrue(store.isBiometricUnlockEnabled())
+
+        val rawFallback = context.getSharedPreferences("iq_option_encrypted_session_fallback", Context.MODE_PRIVATE).all
+        assertTrue(rawFallback.keys.none { it.contains("password", ignoreCase = true) })
+
+        store.clearSession()
+        assertNull(store.getSavedSession())
+        assertFalse(store.hasSavedSession())
+        assertTrue(store.isBiometricUnlockEnabled())
+    }
+
+    @Test
     fun `terminal shell renders fail closed disconnected state and navigates tabs`() {
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -99,6 +127,7 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("header_account_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("top_broker_shortcut").assertIsDisplayed()
         composeTestRule.onNodeWithTag("open_connection_setup_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("nav_risk_control").performClick()
         composeTestRule.waitForIdle()
@@ -108,6 +137,10 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("refresh_allocations_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("run_backtest_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("top_broker_shortcut").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("biometric_unlock_switch").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("broker_sign_in_button").performScrollTo().assertIsDisplayed()
         assertTrue(true)
     }
 }

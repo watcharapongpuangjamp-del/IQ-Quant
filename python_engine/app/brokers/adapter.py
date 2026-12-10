@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Dict, Optional
+from urllib.parse import urlparse
 
-from app.core.models import AccountMode, OrderLifecycle, TradeDecision
+import httpx
+
+from app.core.models import (
+    AccountMode,
+    BrokerAuthStatus,
+    BrokerSessionResponse,
+    OrderLifecycle,
+    TradeDecision,
+)
 
 
 @dataclass
@@ -24,6 +34,37 @@ class BrokerSettlement:
     is_win: Optional[bool]
     pnl: float
     message: str
+
+
+def _mask_email(email: str) -> str:
+    if "@" not in email:
+        return "***"
+    local, domain = email.split("@", 1)
+    prefix = local[:2] if len(local) >= 2 else local[:1]
+    return f"{prefix}***@{domain}"
+
+
+def _validate_bridge_url(raw_url: str) -> Optional[str]:
+    cleaned = raw_url.strip().rstrip("/")
+    if not cleaned:
+        return None
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https":
+        pass
+    elif parsed.scheme == "http" and host in ("127.0.0.1", "localhost"):
+        pass
+    else:
+        return None
+    if host in ("169.254.169.254", "metadata.google.internal"):
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local:
+            return None
+    except ValueError:
+        pass
+    return cleaned
 
 
 class BrokerAdapter(ABC):
@@ -62,8 +103,8 @@ class IQOptionBridgeAdapter(BrokerAdapter):
     """
     Broker adapter interface for IQ Option Binary & OTC 24/7.
     - PRACTICE account operates cleanly in sandboxed practice ledger mode.
-    - REAL account remains strictly disabled unless an authenticated external
-      broker connector session is explicitly verified via environment/config.
+    - REAL account & Email/Password + 2FA login forward over TLS to the user's
+      configured IQ_OPTION_BRIDGE_URL sidecar connector (never fabricating success).
     """
 
     def __init__(self) -> None:
@@ -71,11 +112,18 @@ class IQOptionBridgeAdapter(BrokerAdapter):
             AccountMode.PRACTICE: 10000.0,
             AccountMode.REAL: 0.0,
         }
-        self._connector_url = os.getenv("IQ_OPTION_BRIDGE_URL", "").strip()
         self._real_verified = False
+        self._auth_status = BrokerAuthStatus.SIGNED_OUT
+        self._email_masked = ""
+        self._session_token: Optional[str] = None
+        self._pending_challenge_id: Optional[str] = None
+
+    @property
+    def bridge_url(self) -> Optional[str]:
+        return _validate_bridge_url(os.getenv("IQ_OPTION_BRIDGE_URL", ""))
 
     def configure_real_session(self, verified: bool, balance: float = 0.0) -> None:
-        self._real_verified = verified and bool(self._connector_url)
+        self._real_verified = verified and bool(self.bridge_url)
         if verified and balance >= 0.0:
             self._balances[AccountMode.REAL] = balance
 
@@ -84,6 +132,185 @@ class IQOptionBridgeAdapter(BrokerAdapter):
 
     def is_real_session_verified(self) -> bool:
         return self._real_verified
+
+    def get_session_status(self) -> BrokerSessionResponse:
+        return BrokerSessionResponse(
+            status=self._auth_status,
+            email_masked=self._email_masked,
+            session_token=None,  # Never re-emit stored session token in polling endpoints
+            challenge_id=self._pending_challenge_id,
+            practice_balance=self.get_balance(AccountMode.PRACTICE),
+            real_balance=self.get_balance(AccountMode.REAL),
+            real_verified=self._real_verified,
+            message="Active broker session" if self._real_verified else "Signed out or awaiting bridge authentication",
+        )
+
+    async def login(self, email: str, password: str) -> BrokerSessionResponse:
+        if "@" not in email:
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.ERROR,
+                message="รูปแบบ Email ไม่ถูกต้อง",
+            )
+        target_bridge = self.bridge_url
+        if not target_bridge:
+            self._auth_status = BrokerAuthStatus.BRIDGE_UNCONFIGURED
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.BRIDGE_UNCONFIGURED,
+                email_masked=_mask_email(email),
+                practice_balance=self.get_balance(AccountMode.PRACTICE),
+                real_balance=self.get_balance(AccountMode.REAL),
+                real_verified=False,
+                message="ยังไม่ได้ตั้งค่า IQ_OPTION_BRIDGE_URL บน FastAPI Server — กรุณาเชื่อมต่อ Bridge Connector ก่อนเข้าสู่ระบบ",
+            )
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    f"{target_bridge}/auth/login",
+                    json={"email": email.strip(), "password": password},
+                )
+            data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+            if resp.status_code >= 400:
+                self._auth_status = BrokerAuthStatus.ERROR
+                return BrokerSessionResponse(
+                    status=BrokerAuthStatus.ERROR,
+                    email_masked=_mask_email(email),
+                    message=str(data.get("detail") or data.get("message") or f"Bridge returned HTTP {resp.status_code}"),
+                )
+
+            status_str = str(data.get("status", "ERROR")).upper()
+            self._email_masked = _mask_email(email)
+            if status_str == "AWAITING_2FA":
+                self._auth_status = BrokerAuthStatus.AWAITING_2FA
+                self._pending_challenge_id = str(data.get("challenge_id") or "")
+                return BrokerSessionResponse(
+                    status=BrokerAuthStatus.AWAITING_2FA,
+                    email_masked=self._email_masked,
+                    challenge_id=self._pending_challenge_id,
+                    practice_balance=self.get_balance(AccountMode.PRACTICE),
+                    real_balance=self.get_balance(AccountMode.REAL),
+                    real_verified=False,
+                    message=str(data.get("message") or "กรุณากรอกรหัสยืนยัน 2FA 6 หลัก"),
+                )
+
+            if status_str == "VERIFIED":
+                return self._apply_verified_payload(email, data)
+
+            self._auth_status = BrokerAuthStatus.ERROR
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.ERROR,
+                email_masked=self._email_masked,
+                message=str(data.get("message") or "Bridge authentication failed"),
+            )
+        except Exception as exc:
+            self._auth_status = BrokerAuthStatus.ERROR
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.ERROR,
+                email_masked=_mask_email(email),
+                message=f"ไม่สามารถติดต่อ IQ Option Bridge ได้: {exc}",
+            )
+
+    async def verify_2fa(self, challenge_id: str, code: str) -> BrokerSessionResponse:
+        target_bridge = self.bridge_url
+        if not target_bridge:
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.BRIDGE_UNCONFIGURED,
+                message="IQ_OPTION_BRIDGE_URL is not configured on FastAPI Server",
+            )
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    f"{target_bridge}/auth/2fa",
+                    json={"challenge_id": challenge_id.strip(), "code": code.strip()},
+                )
+            data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+            if resp.status_code >= 400 or str(data.get("status", "")).upper() != "VERIFIED":
+                return BrokerSessionResponse(
+                    status=BrokerAuthStatus.AWAITING_2FA,
+                    email_masked=self._email_masked,
+                    challenge_id=challenge_id,
+                    message=str(data.get("detail") or data.get("message") or "รหัส 2FA ไม่ถูกต้อง"),
+                )
+            return self._apply_verified_payload(str(data.get("email") or self._email_masked), data)
+        except Exception as exc:
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.ERROR,
+                email_masked=self._email_masked,
+                message=f"2FA verification failed: {exc}",
+            )
+
+    async def restore_session(self, email: str, session_token: str) -> BrokerSessionResponse:
+        target_bridge = self.bridge_url
+        if not target_bridge:
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.BRIDGE_UNCONFIGURED,
+                email_masked=_mask_email(email),
+                message="IQ_OPTION_BRIDGE_URL ยังไม่ได้ตั้งค่า — ไม่สามารถกู้คืน Session จริงได้",
+            )
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    f"{target_bridge}/auth/restore",
+                    json={"email": email.strip(), "session_token": session_token},
+                )
+            data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+            if resp.status_code >= 400 or str(data.get("status", "")).upper() != "VERIFIED":
+                self._auth_status = BrokerAuthStatus.SIGNED_OUT
+                self._real_verified = False
+                return BrokerSessionResponse(
+                    status=BrokerAuthStatus.SIGNED_OUT,
+                    email_masked=_mask_email(email),
+                    message=str(data.get("detail") or data.get("message") or "Session หมดอายุ กรุณาลงชื่อเข้าใช้ด้วยรหัสผ่านใหม่"),
+                )
+            return self._apply_verified_payload(email, data)
+        except Exception as exc:
+            return BrokerSessionResponse(
+                status=BrokerAuthStatus.ERROR,
+                email_masked=_mask_email(email),
+                message=f"กู้คืน Session ไม่สำเร็จ: {exc}",
+            )
+
+    async def logout(self) -> BrokerSessionResponse:
+        target_bridge = self.bridge_url
+        if target_bridge and self._session_token:
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    await client.post(f"{target_bridge}/auth/logout", json={"session_token": self._session_token})
+            except Exception:
+                pass
+        self._auth_status = BrokerAuthStatus.SIGNED_OUT
+        self._real_verified = False
+        self._session_token = None
+        self._pending_challenge_id = None
+        self._email_masked = ""
+        self._balances[AccountMode.REAL] = 0.0
+        return BrokerSessionResponse(
+            status=BrokerAuthStatus.SIGNED_OUT,
+            practice_balance=self.get_balance(AccountMode.PRACTICE),
+            real_balance=0.0,
+            real_verified=False,
+            message="ออกจากระบบ IQ Option แล้ว",
+        )
+
+    def _apply_verified_payload(self, email: str, data: dict) -> BrokerSessionResponse:
+        self._auth_status = BrokerAuthStatus.VERIFIED
+        self._real_verified = True
+        self._pending_challenge_id = None
+        self._email_masked = _mask_email(email) if "@" in email else self._email_masked
+        self._session_token = data.get("session_token")
+        if "practice_balance" in data:
+            self._balances[AccountMode.PRACTICE] = float(data["practice_balance"])
+        if "real_balance" in data:
+            self._balances[AccountMode.REAL] = float(data["real_balance"])
+        return BrokerSessionResponse(
+            status=BrokerAuthStatus.VERIFIED,
+            email_masked=self._email_masked,
+            session_token=self._session_token,
+            practice_balance=self.get_balance(AccountMode.PRACTICE),
+            real_balance=self.get_balance(AccountMode.REAL),
+            real_verified=True,
+            message="ลงชื่อเข้าใช้ IQ Option สำเร็จ",
+        )
 
     def submit_binary_order(
         self,

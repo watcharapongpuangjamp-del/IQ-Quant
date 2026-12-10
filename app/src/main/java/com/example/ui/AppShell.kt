@@ -63,14 +63,19 @@ import com.example.ui.screens.RiskControlScreen
 import com.example.ui.screens.StrategyAiScreen
 import com.example.ui.screens.TerminalScreen
 import com.example.ui.theme.AiCyan
+import com.example.ui.theme.AiCyanDim
 import com.example.ui.theme.AmberPractice
 import com.example.ui.theme.AmberPracticeDim
 import com.example.ui.theme.CallEmerald
+import com.example.ui.theme.CallEmeraldDim
+import com.example.ui.theme.ElevatedCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.PutCrimson
 import com.example.ui.theme.PutCrimsonDim
+import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.TradingViewModel
 
@@ -160,6 +165,35 @@ fun IqQuantAppShell(viewModel: TradingViewModel = viewModel()) {
                         }
                     },
                     actions = {
+                        val brokerStatus = state.brokerAuth.status
+                        val brokerLocked = state.brokerAuth.sessionLocked
+                        val (brokerLabel, brokerColor, brokerBg) = when {
+                            brokerStatus == "VERIFIED" -> Triple("IQ: VERIFIED", CallEmerald, CallEmeraldDim)
+                            brokerLocked -> Triple("IQ: LOCKED", AiCyan, AiCyanDim)
+                            brokerStatus == "AWAITING_2FA" -> Triple("IQ: 2FA", AmberPractice, AmberPracticeDim)
+                            else -> Triple("IQ: OFFLINE", TextMuted, ElevatedCard)
+                        }
+                        Surface(
+                            onClick = {
+                                navController.navigate(Routes.JOURNAL_GITHUB) {
+                                    popUpTo(Routes.TERMINAL) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            color = brokerBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (brokerBg == ElevatedCard) SubtleBorder else brokerColor),
+                            modifier = Modifier.padding(end = 8.dp).testTag("top_broker_shortcut"),
+                        ) {
+                            Text(
+                                text = brokerLabel,
+                                color = brokerColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
                         val isReal = state.accountMode == AccountMode.REAL
                         Surface(
                             onClick = { navController.navigate(Routes.RISK_CONTROL) { launchSingleTop = true } },
@@ -285,6 +319,12 @@ fun IqQuantAppShell(viewModel: TradingViewModel = viewModel()) {
                                     onSaveServer = viewModel::saveServerAndConnect,
                                     onSaveTelegram = viewModel::saveTelegramAndTest,
                                     onExportGithub = viewModel::saveGithubAndExport,
+                                    onSignInBroker = viewModel::signInBroker,
+                                    onVerifyBroker2Fa = viewModel::verifyBroker2Fa,
+                                    onSetBiometricUnlock = viewModel::setBiometricUnlockEnabled,
+                                    onRestoreBrokerBiometric = viewModel::restoreBrokerSessionAfterBiometrics,
+                                    onRefreshBrokerSession = viewModel::refreshBrokerSession,
+                                    onSignOutBroker = viewModel::signOutBroker,
                                 )
                             }
                         }

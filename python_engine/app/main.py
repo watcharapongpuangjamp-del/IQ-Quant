@@ -15,6 +15,10 @@ from app.core.models import (
     AssetRecommendation,
     BacktestRequest,
     BacktestResult,
+    Broker2FARequest,
+    BrokerLoginRequest,
+    BrokerSessionResponse,
+    BrokerSessionRestoreRequest,
     Candle,
     IndicatorSnapshot,
     MLModelStatus,
@@ -260,6 +264,31 @@ async def ml_train(symbol: str = Query(default="EURUSD-OTC"), timeframe: str = Q
 async def ml_rollback() -> MLModelStatus:
     ml_pipeline.rollback()
     return ml_pipeline.get_status()
+
+
+@app.get("/api/v1/broker/session", response_model=BrokerSessionResponse, dependencies=[Depends(require_api_auth)])
+async def broker_session_status() -> BrokerSessionResponse:
+    return broker_adapter.get_session_status()
+
+
+@app.post("/api/v1/broker/login", response_model=BrokerSessionResponse, dependencies=[Depends(require_api_auth)])
+async def broker_login(req: BrokerLoginRequest) -> BrokerSessionResponse:
+    return await broker_adapter.login(req.email, req.password)
+
+
+@app.post("/api/v1/broker/2fa", response_model=BrokerSessionResponse, dependencies=[Depends(require_api_auth)])
+async def broker_verify_2fa(req: Broker2FARequest) -> BrokerSessionResponse:
+    return await broker_adapter.verify_2fa(req.challenge_id, req.code)
+
+
+@app.post("/api/v1/broker/restore", response_model=BrokerSessionResponse, dependencies=[Depends(require_api_auth)])
+async def broker_restore_session(req: BrokerSessionRestoreRequest) -> BrokerSessionResponse:
+    return await broker_adapter.restore_session(req.email, req.session_token)
+
+
+@app.post("/api/v1/broker/logout", response_model=BrokerSessionResponse, dependencies=[Depends(require_api_auth)])
+async def broker_logout() -> BrokerSessionResponse:
+    return await broker_adapter.logout()
 
 
 @app.websocket("/ws/market")

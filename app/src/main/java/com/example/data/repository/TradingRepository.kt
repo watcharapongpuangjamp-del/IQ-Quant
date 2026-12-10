@@ -12,6 +12,10 @@ import com.example.data.remote.AnalysisRequestDto
 import com.example.data.remote.AssetRecommendationDto
 import com.example.data.remote.BacktestRequestDto
 import com.example.data.remote.BacktestResultDto
+import com.example.data.remote.Broker2FARequestDto
+import com.example.data.remote.BrokerLoginRequestDto
+import com.example.data.remote.BrokerSessionResponseDto
+import com.example.data.remote.BrokerSessionRestoreRequestDto
 import com.example.data.remote.CandleDto
 import com.example.data.remote.EmergencyStopRequestDto
 import com.example.data.remote.FastApiClientFactory
@@ -32,7 +36,9 @@ import com.example.data.remote.TelegramClient
 import com.example.data.remote.TradeAuthorizeRequestDto
 import com.example.domain.AccountMode
 import com.example.domain.VaultSnapshot
+import com.example.security.IqSessionEncryptedStore
 import com.example.security.KeystoreVault
+import com.example.security.SavedIqSession
 import kotlinx.coroutines.flow.Flow
 import okhttp3.WebSocket
 import java.util.UUID
@@ -40,6 +46,7 @@ import java.util.UUID
 class TradingRepository(
     private val db: TradingDatabase,
     private val vault: KeystoreVault,
+    private val iqSessionStore: IqSessionEncryptedStore,
     private val apiFactory: FastApiClientFactory = FastApiClientFactory(),
     private val telegramClient: TelegramClient = TelegramClient(),
     private val gitHubClient: GitHubClient = GitHubClient(),
@@ -269,6 +276,65 @@ class TradingRepository(
     suspend fun rollbackMlModel(): Result<MLModelStatusDto> = runCatching {
         val res = buildApi().rollbackMlModel()
         logAudit("ML", "ROLLBACK", "WARN", "Rolled back active model to ${res.modelVersion}", "SYSTEM")
+        res
+    }
+
+    fun getSavedIqSession(): SavedIqSession? = iqSessionStore.getSavedSession()
+
+    fun isBiometricUnlockEnabled(): Boolean = iqSessionStore.isBiometricUnlockEnabled()
+
+    fun setBiometricUnlockEnabled(enabled: Boolean) {
+        iqSessionStore.setBiometricUnlockEnabled(enabled)
+    }
+
+    suspend fun fetchBrokerSession(): Result<BrokerSessionResponseDto> = runCatching {
+        buildApi().getBrokerSession()
+    }
+
+    suspend fun signInBroker(email: String, password: String): Result<BrokerSessionResponseDto> = runCatching {
+        val cleanEmail = email.trim()
+        val res = buildApi().loginBroker(BrokerLoginRequestDto(email = cleanEmail, password = password))
+        if (res.status == "VERIFIED" && !res.sessionToken.isNullOrBlank()) {
+            iqSessionStore.saveSession(cleanEmail, res.sessionToken)
+            logAudit("BROKER", "LOGIN", "INFO", "IQ Option session verified for ${res.emailMasked}", "SYSTEM")
+            sendTelegramIfEnabled("🔐 <b>IQ Option Connected</b>\nAccount: ${res.emailMasked}\nPRACTICE: $${"%.2f".format(res.practiceBalance)} | REAL: $${"%.2f".format(res.realBalance)}")
+        } else {
+            logAudit("BROKER", "LOGIN", "INFO", "IQ Option login status: ${res.status}", "SYSTEM")
+        }
+        res
+    }
+
+    suspend fun verifyBroker2Fa(email: String, challengeId: String, code: String): Result<BrokerSessionResponseDto> = runCatching {
+        val res = buildApi().verifyBroker2Fa(Broker2FARequestDto(challengeId = challengeId.trim(), code = code.trim()))
+        if (res.status == "VERIFIED" && !res.sessionToken.isNullOrBlank()) {
+            iqSessionStore.saveSession(email.trim(), res.sessionToken)
+            logAudit("BROKER", "2FA", "INFO", "IQ Option 2FA verified for ${res.emailMasked}", "SYSTEM")
+            sendTelegramIfEnabled("🔐 <b>IQ Option 2FA Verified</b>\nAccount: ${res.emailMasked}")
+        }
+        res
+    }
+
+    suspend fun restoreBrokerSessionFromStore(): Result<BrokerSessionResponseDto> = runCatching {
+        val saved = iqSessionStore.getSavedSession()
+            ?: throw IllegalStateException("ไม่พบ Session ที่บันทึกไว้ใน EncryptedSharedPreferences")
+        val res = buildApi().restoreBrokerSession(
+            BrokerSessionRestoreRequestDto(email = saved.email, sessionToken = saved.sessionToken)
+        )
+        if (res.status == "VERIFIED" && !res.sessionToken.isNullOrBlank()) {
+            iqSessionStore.saveSession(saved.email, res.sessionToken)
+            logAudit("BROKER", "BIOMETRIC_RESTORE", "INFO", "Restored IQ Option session for ${saved.maskedEmail}", "SYSTEM")
+        } else if (res.status == "SIGNED_OUT") {
+            iqSessionStore.clearSession()
+        }
+        res
+    }
+
+    suspend fun signOutBroker(): Result<BrokerSessionResponseDto> = runCatching {
+        iqSessionStore.clearSession()
+        val res = runCatching { buildApi().logoutBroker() }.getOrElse {
+            BrokerSessionResponseDto(status = "SIGNED_OUT", message = "ล้าง Session บนเครื่องแล้ว")
+        }
+        logAudit("BROKER", "LOGOUT", "INFO", "Signed out from IQ Option session", "SYSTEM")
         res
     }
 

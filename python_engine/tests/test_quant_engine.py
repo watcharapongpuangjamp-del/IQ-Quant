@@ -166,3 +166,27 @@ def test_backtester_and_fastapi_endpoints():
     # Resending same idempotency_key returns exact same order_id without duplicate execution
     ord_res2 = client.post("/api/v1/trading/simulation", json=order_payload)
     assert ord_res2.json()["order_id"] == body["order_id"]
+
+
+def test_broker_auth_endpoints_do_not_fake_login(monkeypatch):
+    monkeypatch.delenv("IQ_OPTION_BRIDGE_URL", raising=False)
+    client = TestClient(app)
+
+    sess = client.get("/api/v1/broker/session")
+    assert sess.status_code == 200
+    assert sess.json()["real_verified"] is False
+
+    login_res = client.post(
+        "/api/v1/broker/login",
+        json={"email": "trader@example.com", "password": "secret-password"},
+    )
+    assert login_res.status_code == 200
+    assert login_res.json()["status"] == "BRIDGE_UNCONFIGURED"
+    assert login_res.json()["real_verified"] is False
+    # Password must never appear in response body
+    assert "secret-password" not in login_res.text
+
+    logout_res = client.post("/api/v1/broker/logout")
+    assert logout_res.status_code == 200
+    assert logout_res.json()["status"] == "SIGNED_OUT"
+
