@@ -1,0 +1,6 @@
+{
+  "name": "IQ Quant",
+  "description": "AI-powered IQ Option Binary & OTC 24/7 quantitative trading terminal connected to a custom Python FastAPI intelligence engine, with independent risk guard, backtesting, Telegram alerts, and GitHub workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

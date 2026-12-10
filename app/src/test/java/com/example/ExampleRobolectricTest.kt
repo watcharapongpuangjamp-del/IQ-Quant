@@ -1,0 +1,111 @@
+package com.example
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.OrderEntity
+import com.example.data.local.TradingDatabase
+import com.example.security.KeystoreVault
+import com.example.ui.IqQuantAppShell
+import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun `app name matches IQ Quant`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("IQ Quant", context.getString(R.string.app_name))
+    }
+
+    @Test
+    fun `room database persists and separates practice vs real orders`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, TradingDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val practiceOrder = OrderEntity(
+                orderId = "ord-p1",
+                correlationId = "corr-1",
+                idempotencyKey = "idem-1",
+                symbol = "EURUSD-OTC",
+                timeframe = "1m",
+                accountMode = "PRACTICE",
+                decision = "CALL",
+                strategy = "EMA Trend Following",
+                stakeAmount = 10.0,
+                payoutPercent = 89.0,
+                entryPrice = 1.0845,
+                exitPrice = 1.0850,
+                expirySeconds = 60,
+                probability = 0.64,
+                confidence = 0.82,
+                lifecycle = "SETTLED",
+                pnl = 8.90,
+                isWin = true,
+                errorMessage = null,
+                pipelineTraceSummary = "DATA:COMPLETED -> SETTLE:COMPLETED",
+                createdAt = "2026-12-09T12:00:00Z",
+                settledAt = "2026-12-09T12:01:00Z",
+            )
+            db.orderDao().insertOrder(practiceOrder)
+            val practiceOrders = db.orderDao().observeOrdersByMode("PRACTICE").first()
+            val realOrders = db.orderDao().observeOrdersByMode("REAL").first()
+            assertEquals(1, practiceOrders.size)
+            assertEquals(0, realOrders.size)
+            assertEquals("EURUSD-OTC", practiceOrders.first().symbol)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `keystore vault encrypts and masks secret tokens`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vault = KeystoreVault(context)
+        val rawToken = "ghp_superSecretTokenValue123"
+        val encrypted = vault.encrypt(rawToken)
+        assertNotEquals(rawToken, encrypted)
+        assertEquals(rawToken, vault.decryptOrEmpty(encrypted))
+        assertEquals("ghp••••123", KeystoreVault.maskSecret(rawToken))
+    }
+
+    @Test
+    fun `terminal shell renders fail closed disconnected state and navigates tabs`() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                IqQuantAppShell()
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("header_account_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_connection_setup_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_risk_control").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("emergency_stop_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mode_real_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_assets_backtest").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("run_backtest_button").assertIsDisplayed()
+        assertTrue(true)
+    }
+}

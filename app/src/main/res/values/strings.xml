@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">IQ Quant</string>
+    <string name="nav_terminal">Terminal</string>
+    <string name="nav_assets">สินทรัพย์ &amp; Backtest</string>
+    <string name="nav_strategy">กลยุทธ์ &amp; AI</string>
+    <string name="nav_risk">Risk &amp; Control</string>
+    <string name="nav_journal">P&amp;L &amp; GitHub</string>
+    <string name="account_practice">PRACTICE</string>
+    <string name="account_real">REAL</string>
+    <string name="status_connected">เชื่อมต่อเซิร์ฟเวอร์แล้ว</string>
+    <string name="status_disconnected">ยังไม่เชื่อมต่อ FastAPI Server</string>
+</resources>

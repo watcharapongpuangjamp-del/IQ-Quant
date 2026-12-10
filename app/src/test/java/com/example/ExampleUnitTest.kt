@@ -1,0 +1,163 @@
+package com.example
+
+import com.example.data.remote.AssetRecommendationDto
+import com.example.data.remote.BacktestResultDto
+import com.example.data.remote.FastApiClientFactory
+import com.example.data.remote.OrderRecordDto
+import com.example.data.remote.SignalDto
+import com.example.domain.RealModeChecklist
+import com.example.security.KeystoreVault
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ExampleUnitTest {
+
+    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+
+    @Test
+    fun `real mode checklist blocks activation until all 5 gates pass`() {
+        val incomplete = RealModeChecklist(
+            serverConnected = true,
+            brokerSessionVerified = false,
+            riskConfigValid = true,
+            emergencyStopClear = true,
+            userExplicitlyConfirmed = true,
+        )
+        assertFalse(incomplete.canActivateRealMode)
+
+        val complete = incomplete.copy(brokerSessionVerified = true)
+        assertTrue(complete.canActivateRealMode)
+    }
+
+    @Test
+    fun `normalizeHttpBaseUrl appends trailing slash and rejects invalid scheme`() {
+        assertEquals("https://quant.example.com/", FastApiClientFactory.normalizeHttpBaseUrl("https://quant.example.com"))
+        assertEquals("http://10.0.2.2:8000/", FastApiClientFactory.normalizeHttpBaseUrl("http://10.0.2.2:8000/"))
+        var threw = false
+        try {
+            FastApiClientFactory.normalizeHttpBaseUrl("ftp://bad.host")
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+    }
+
+    @Test
+    fun `keystore maskSecret redacts short and long credentials`() {
+        assertEquals("", KeystoreVault.maskSecret(""))
+        assertEquals("••••••", KeystoreVault.maskSecret("123456"))
+        assertEquals("ghp••••xyz", KeystoreVault.maskSecret("ghp_secretTokenValue_xyz"))
+    }
+
+    @Test
+    fun `moshi adapters parse python FastAPI JSON contracts accurately`() {
+        val signalJson = """
+            {
+              "signal_id": "sig-abc123",
+              "symbol": "EURUSD-OTC",
+              "timeframe": "1m",
+              "decision": "CALL",
+              "strategy": "Market Regime Adaptive",
+              "probability": 0.635,
+              "confidence": 0.84,
+              "market_regime": "STRONG_TREND",
+              "supporting_evidence": ["EMA 9 > EMA 21 > EMA 50"],
+              "contradicting_evidence": [],
+              "risk_score": 0.22,
+              "expiry_seconds": 60,
+              "created_at": "2026-12-09T12:00:00Z",
+              "model_version": "quant-lr-v1.0.0"
+            }
+        """.trimIndent()
+        val signal = moshi.adapter(SignalDto::class.java).fromJson(signalJson)
+        assertNotNull(signal)
+        assertEquals("CALL", signal!!.decision)
+        assertEquals("EURUSD-OTC", signal.symbol)
+        assertEquals(0.635, signal.probability, 0.0001)
+
+        val assetJson = """
+            {
+              "symbol": "BTCUSD-OTC",
+              "display_name": "BTC/USD (OTC)",
+              "market_type": "OTC_24_7",
+              "is_otc": true,
+              "is_open_24_7": true,
+              "payout_percent": 85.0,
+              "allocation_weight": 32.5,
+              "suitability_score": 78.4,
+              "recommended_strategy": "EMA Trend Following",
+              "recommended_timeframe": "1m",
+              "market_regime": "STRONG_TREND",
+              "current_price": 94250.0,
+              "signal_preview": "CALL",
+              "probability": 0.61,
+              "reason": "High trend alignment"
+            }
+        """.trimIndent()
+        val asset = moshi.adapter(AssetRecommendationDto::class.java).fromJson(assetJson)
+        assertNotNull(asset)
+        assertTrue(asset!!.isOtc)
+        assertTrue(asset.isOpen247)
+
+        val orderJson = """
+            {
+              "order_id": "ord-1",
+              "correlation_id": "corr-1",
+              "idempotency_key": "idem-1",
+              "symbol": "EURUSD-OTC",
+              "timeframe": "1m",
+              "account_mode": "PRACTICE",
+              "decision": "CALL",
+              "strategy": "Market Regime Adaptive",
+              "stake_amount": 10.0,
+              "payout_percent": 89.0,
+              "entry_price": 1.0845,
+              "exit_price": 1.0850,
+              "expiry_seconds": 60,
+              "probability": 0.63,
+              "confidence": 0.80,
+              "lifecycle": "SETTLED",
+              "pnl": 8.9,
+              "is_win": true,
+              "pipeline_trace": [{"stage": "RISK_GATE", "status": "COMPLETED", "timestamp": "2026-12-09T12:00:00Z", "detail": "APPROVED"}],
+              "created_at": "2026-12-09T12:00:00Z",
+              "settled_at": "2026-12-09T12:01:00Z"
+            }
+        """.trimIndent()
+        val order = moshi.adapter(OrderRecordDto::class.java).fromJson(orderJson)
+        assertNotNull(order)
+        assertEquals("SETTLED", order!!.lifecycle)
+        assertEquals(1, order.pipelineTrace.size)
+
+        val btJson = """
+            {
+              "run_id": "bt-1",
+              "symbol": "EURUSD-OTC",
+              "timeframe": "1m",
+              "strategy_id": "regime_adaptive",
+              "total_trades": 25,
+              "winning_trades": 16,
+              "losing_trades": 9,
+              "win_rate": 0.64,
+              "net_pnl": 52.4,
+              "gross_profit": 142.4,
+              "gross_loss": 90.0,
+              "profit_factor": 1.58,
+              "max_drawdown": 20.0,
+              "expected_value": 0.21,
+              "walk_forward_oos_win_rate": 0.60,
+              "equity_curve": [0.0, 8.9, 17.8],
+              "trades": [],
+              "created_at": "2026-12-09T12:00:00Z"
+            }
+        """.trimIndent()
+        val bt = moshi.adapter(BacktestResultDto::class.java).fromJson(btJson)
+        assertNotNull(bt)
+        assertEquals(0.64, bt!!.winRate, 0.0001)
+    }
+}
