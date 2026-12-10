@@ -274,11 +274,19 @@ fun IqQuantAppShell(viewModel: TradingViewModel = viewModel()) {
                                     state = state,
                                     onSelectAsset = viewModel::selectAsset,
                                     onSelectTimeframe = viewModel::selectTimeframe,
+                                    onSelectAssetAndTimeframe = viewModel::selectAssetAndTimeframe,
                                     onRefresh = viewModel::refreshTerminal,
                                     onUpdateStake = viewModel::updateOrderParams,
                                     onExecuteOrder = viewModel::executeTrade,
                                     onOpenConnectionSetup = {
                                         navController.navigate(Routes.JOURNAL_GITHUB) { launchSingleTop = true }
+                                    },
+                                    onOpenOtcScanner = {
+                                        navController.navigate(Routes.ASSETS_BACKTEST) {
+                                            popUpTo(Routes.TERMINAL) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
                                     },
                                 )
                             }
@@ -287,8 +295,9 @@ fun IqQuantAppShell(viewModel: TradingViewModel = viewModel()) {
                                     state = state,
                                     savedBacktests = localBacktests,
                                     onRefreshAllocations = viewModel::refreshRecommendedAssets,
-                                    onSelectAssetForTerminal = { sym ->
-                                        viewModel.selectAsset(sym)
+                                    onToggleOtcFilter = viewModel::setOtcOnlyFilter,
+                                    onSelectAssetForTerminal = { sym, tf ->
+                                        viewModel.selectAssetAndTimeframe(sym, tf)
                                         navController.navigate(Routes.TERMINAL) { launchSingleTop = true }
                                     },
                                     onRunBacktest = viewModel::runBacktest,

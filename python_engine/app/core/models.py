@@ -131,6 +131,13 @@ class SignalResponse(BaseModel):
     model_version: str = "quant-v1.2.0"
 
 
+class VolatilityZone(str, Enum):
+    OPTIMAL = "OPTIMAL"
+    MODERATE = "MODERATE"
+    LOW_SQUEEZE = "LOW_SQUEEZE"
+    HIGH_RISK = "HIGH_RISK"
+
+
 class AssetRecommendation(BaseModel):
     symbol: str
     display_name: str
@@ -147,6 +154,27 @@ class AssetRecommendation(BaseModel):
     signal_preview: TradeDecision
     probability: float
     reason: str
+    atr_pct: float = 0.0
+    bb_width_pct: float = 0.0
+    wick_to_body_ratio: float = 1.0
+    volatility_zone: VolatilityZone = VolatilityZone.MODERATE
+    volatility_score: float = 50.0
+    historical_win_rate: float = 0.0
+    historical_profit_factor: float = 0.0
+    historical_expectancy: float = 0.0
+    historical_sample_count: int = 0
+    session_window: str = ""
+    session_win_rate: float = 0.0
+
+
+class OtcScanReport(BaseModel):
+    session_window: str
+    scanned_timeframes: List[str]
+    otc_only: bool = True
+    best_overall_symbol: Optional[str] = None
+    best_overall_timeframe: Optional[str] = None
+    generated_at_utc: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    recommendations: List[AssetRecommendation] = Field(default_factory=list)
 
 
 class StrategyInfo(BaseModel):

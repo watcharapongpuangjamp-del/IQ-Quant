@@ -32,6 +32,13 @@ interface FastApiService {
         @Query("count") count: Int = 120,
     ): List<CandleDto>
 
+    @GET("api/v1/assets/otc-scanner")
+    suspend fun scanOtcAssets(
+        @Query("timeframe") timeframe: String = "1m",
+        @Query("scan_all_tf") scanAllTf: Boolean = false,
+        @Query("otc_only") otcOnly: Boolean = true,
+    ): OtcScanReportDto
+
     @GET("api/v1/assets/recommended")
     suspend fun getRecommendedAssets(@Query("timeframe") timeframe: String = "1m"): List<AssetRecommendationDto>
 

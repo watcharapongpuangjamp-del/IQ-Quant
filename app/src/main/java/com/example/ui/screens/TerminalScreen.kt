@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -62,10 +64,12 @@ fun TerminalScreen(
     state: TradingUiState,
     onSelectAsset: (String) -> Unit,
     onSelectTimeframe: (String) -> Unit,
+    onSelectAssetAndTimeframe: (String, String) -> Unit,
     onRefresh: () -> Unit,
     onUpdateStake: (Double, Int) -> Unit,
     onExecuteOrder: () -> Unit,
     onOpenConnectionSetup: () -> Unit,
+    onOpenOtcScanner: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -106,6 +110,61 @@ fun TerminalScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = AiCyan, contentColor = ObsidianCanvas),
                         ) {
                             Text("ตั้งค่า & เชื่อมต่อ Python FastAPI Server", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        val topOtc = state.otcScanReport?.recommendations?.firstOrNull()
+        if (topOtc != null && state.connectionState == ConnectionState.CONNECTED) {
+            item {
+                AnimatedVisibility(visible = true) {
+                    TerminalCard(borderColor = AiCyan.copy(alpha = 0.55f)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = AiCyan, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Best OTC Pick • ${state.otcScanReport.sessionWindow}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AiCyan,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Text(
+                                    text = "Score ${topOtc.suitabilityScore}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = CallEmerald,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                text = "#1 ${topOtc.symbol} (${topOtc.recommendedTimeframe}) • Vol ${topOtc.volatilityZone} • Hist WR ${"%.1f".format(topOtc.historicalWinRate * 100)}% • Payout ${topOtc.payoutPercent.toInt()}%",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = onOpenOtcScanner,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("terminal_open_scanner_button"),
+                                ) {
+                                    Text("ดูอันดับ OTC")
+                                }
+                                Button(
+                                    onClick = { onSelectAssetAndTimeframe(topOtc.symbol, topOtc.recommendedTimeframe) },
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("terminal_apply_top_otc_button"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AiCyan, contentColor = ObsidianCanvas),
+                                ) {
+                                    Text("สลับไปคู่เงินนี้", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }

@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -136,6 +137,9 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("nav_assets_backtest").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("refresh_allocations_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("filter_otc_only").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("filter_all_assets").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scan_all_tf_button").assertIsDisplayed().assertIsNotEnabled()
         composeTestRule.onNodeWithTag("run_backtest_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("top_broker_shortcut").performClick()
         composeTestRule.waitForIdle()

@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from app.analysis.otc_scanner import OtcVolatilityScanner
 from app.brokers.adapter import IQOptionBridgeAdapter
 from app.core.models import (
     AccountMode,
@@ -23,6 +24,7 @@ from app.core.models import (
     IndicatorSnapshot,
     MLModelStatus,
     OrderRecord,
+    OtcScanReport,
     PerformanceSummary,
     RiskConfig,
     RiskEvaluationRequest,
@@ -59,6 +61,7 @@ risk_engine = RiskEngine()
 broker_adapter = IQOptionBridgeAdapter()
 execution_pipeline = ExecutionPipeline(market_feed, ta_engine, signal_engine, risk_engine, broker_adapter, ml_pipeline)
 backtest_engine = BacktestEngine(market_feed, ta_engine, signal_engine)
+otc_scanner = OtcVolatilityScanner(market_feed, ta_engine, strategy_engine, signal_engine)
 
 _latest_signals: Dict[str, SignalResponse] = {}
 
@@ -121,17 +124,22 @@ async def get_candles(
     return market_feed.get_candles(symbol, timeframe, count=count)
 
 
+@app.get("/api/v1/assets/otc-scanner", response_model=OtcScanReport, dependencies=[Depends(require_api_auth)])
+async def otc_asset_scanner(
+    timeframe: str = Query(default="1m"),
+    scan_all_tf: bool = Query(default=False),
+    otc_only: bool = Query(default=True),
+) -> OtcScanReport:
+    return otc_scanner.scan(timeframe=timeframe, scan_all_tf=scan_all_tf, otc_only=otc_only)
+
+
 @app.get("/api/v1/assets/recommended", response_model=List[AssetRecommendation], dependencies=[Depends(require_api_auth)])
-async def recommended_assets(timeframe: str = Query(default="1m")) -> List[AssetRecommendation]:
-    bundle = []
-    for sym, spec in ASSET_CATALOG.items():
-        candles = market_feed.get_candles(sym, timeframe, count=140)
-        dq = validate_candles(candles, timeframe)
-        snap = ta_engine.analyze(sym, timeframe, candles, use_closed_only=True, has_reliable_volume=spec.has_reliable_volume)
-        sig = signal_engine.generate_signal(sym, timeframe, snap, dq, candles)
-        _latest_signals[f"{sym}:{timeframe}"] = sig
-        bundle.append((sym, spec.display_name, spec.is_otc, spec.is_open_24_7, spec.payout_percent, snap, sig.decision, sig.probability))
-    return strategy_engine.rank_assets(bundle)
+async def recommended_assets(
+    timeframe: str = Query(default="1m"),
+    otc_only: bool = Query(default=False),
+) -> List[AssetRecommendation]:
+    report = otc_scanner.scan(timeframe=timeframe, scan_all_tf=False, otc_only=otc_only)
+    return report.recommendations
 
 
 @app.post("/api/v1/analysis/run", response_model=IndicatorSnapshot, dependencies=[Depends(require_api_auth)])

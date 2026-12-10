@@ -26,6 +26,7 @@ import com.example.data.remote.IndicatorSnapshotDto
 import com.example.data.remote.MLModelStatusDto
 import com.example.data.remote.MarketStatusDto
 import com.example.data.remote.OrderRecordDto
+import com.example.data.remote.OtcScanReportDto
 import com.example.data.remote.PerformanceSummaryDto
 import com.example.data.remote.RiskConfigDto
 import com.example.data.remote.RiskStatusDto
@@ -123,6 +124,26 @@ class TradingRepository(
             )
         )
         TerminalBundle(candles = candles, indicators = snapshot, signal = signal)
+    }
+
+    suspend fun scanOtcAssets(
+        timeframe: String,
+        scanAllTf: Boolean,
+        otcOnly: Boolean,
+    ): Result<OtcScanReportDto> = runCatching {
+        val report = buildApi().scanOtcAssets(
+            timeframe = timeframe,
+            scanAllTf = scanAllTf,
+            otcOnly = otcOnly,
+        )
+        logAudit(
+            "SCANNER",
+            if (scanAllTf) "MULTI_TF" else "AUTO",
+            "INFO",
+            "OTC Scan (${report.sessionWindow}): best=${report.bestOverallSymbol ?: "-"} (${report.bestOverallTimeframe ?: timeframe})",
+            "SYSTEM",
+        )
+        report
     }
 
     suspend fun fetchRecommendedAssets(timeframe: String): Result<List<AssetRecommendationDto>> = runCatching {

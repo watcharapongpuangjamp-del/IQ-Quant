@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,12 +21,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,10 +51,14 @@ import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AiCyan
 import com.example.ui.theme.AiCyanDim
 import com.example.ui.theme.AmberPractice
+import com.example.ui.theme.AmberPracticeDim
 import com.example.ui.theme.CallEmerald
+import com.example.ui.theme.CallEmeraldDim
+import com.example.ui.theme.ElevatedCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.PutCrimson
+import com.example.ui.theme.PutCrimsonDim
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
@@ -60,8 +69,9 @@ import com.example.ui.viewmodel.TradingViewModel
 fun AssetsBacktestScreen(
     state: TradingUiState,
     savedBacktests: List<BacktestRunEntity>,
-    onRefreshAllocations: () -> Unit,
-    onSelectAssetForTerminal: (String) -> Unit,
+    onRefreshAllocations: (scanAllTf: Boolean) -> Unit,
+    onToggleOtcFilter: (otcOnly: Boolean) -> Unit,
+    onSelectAssetForTerminal: (symbol: String, timeframe: String) -> Unit,
     onRunBacktest: (symbol: String, timeframe: String, strategyId: String, candleCount: Int, stake: Double, payout: Double) -> Unit,
 ) {
     var btSymbol by remember(state.selectedSymbol) { mutableStateOf(state.selectedSymbol) }
@@ -69,6 +79,8 @@ fun AssetsBacktestScreen(
     var btStrategy by remember { mutableStateOf("regime_adaptive") }
     var btCandles by remember { mutableStateOf(240) }
     var btPayout by remember { mutableStateOf(88.0) }
+
+    var expandedSymbol by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -78,8 +90,12 @@ fun AssetsBacktestScreen(
     ) {
         item { Spacer(Modifier.height(4.dp)) }
 
-        // Auto Asset Allocation Header
+        // OTC Volatility & Session Scanner Header + Ranked List
         item {
+            val report = state.otcScanReport
+            val sessionTitle = report?.sessionWindow?.takeIf { it.isNotBlank() } ?: "สแกนตามช่วงเวลา ICT (UTC+7)"
+            val scannedTfs = report?.scannedTimeframes?.joinToString("/")?.ifBlank { state.selectedTimeframe } ?: state.selectedTimeframe
+
             TerminalCard(borderColor = AiCyan.copy(alpha = 0.45f)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -87,43 +103,99 @@ fun AssetsBacktestScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = AiCyan)
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text("จัดสรรและแนะนำสินทรัพย์อัตโนมัติ", style = MaterialTheme.typography.titleMedium)
-                                Text("สแกน Binary & OTC 24/7 ตาม Payout, Regime และ Expectancy", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                Text("สแกนและแนะนำสินทรัพย์ OTC 24/7", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "$sessionTitle • TF: $scannedTfs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AiCyan,
+                                    fontFamily = JetBrainsMonoFamily,
+                                )
                             }
                         }
                         IconButton(
-                            onClick = onRefreshAllocations,
-                            modifier = Modifier.testTag("refresh_allocations_button"),
+                            onClick = { onRefreshAllocations(false) },
+                            enabled = !state.isScanningOtc,
+                            modifier = Modifier.size(48.dp).testTag("refresh_allocations_button"),
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "รีเฟรชอันดับสินทรัพย์", tint = AiCyan)
+                            Icon(Icons.Filled.Refresh, contentDescription = "รีเฟรชผลสแกน OTC", tint = AiCyan)
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = state.otcOnlyFilter,
+                            onClick = { onToggleOtcFilter(true) },
+                            label = { Text("OTC 24/7 เท่านั้น", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("filter_otc_only"),
+                        )
+                        FilterChip(
+                            selected = !state.otcOnlyFilter,
+                            onClick = { onToggleOtcFilter(false) },
+                            label = { Text("รวม Binary", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("filter_all_assets"),
+                        )
+                    }
+
+                    Button(
+                        onClick = { onRefreshAllocations(true) },
+                        enabled = !state.isScanningOtc && state.connectionState == ConnectionState.CONNECTED,
+                        colors = ButtonDefaults.buttonColors(containerColor = AiCyan, contentColor = ObsidianCanvas),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("scan_all_tf_button"),
+                    ) {
+                        Icon(Icons.Filled.Timeline, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (state.isScanningOtc) "กำลังสแกนความผันผวน & สถิติทุก TF..." else "สแกนทุก TF (1m–15m) เพื่อหาคู่เงินที่ดีที่สุด",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = state.isScanningOtc) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AiCyan,
+                            trackColor = ElevatedCard,
+                        )
                     }
 
                     if (state.recommendedAssets.isEmpty()) {
                         Text(
-                            text = "เชื่อมต่อ FastAPI Server เพื่อดูการจัดอันดับสินทรัพย์ Binary และ OTC 24/7 แบบเรียลไทม์",
+                            text = "เชื่อมต่อ Custom Python FastAPI Server เพื่อสแกนความผันผวน (ATR%, Wick Noise) และสถิติย้อนหลังตามช่วงเวลาจริง (Fail-Closed)",
                             color = TextMuted,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     } else {
-                        state.recommendedAssets.take(6).forEachIndexed { idx, asset ->
+                        state.recommendedAssets.take(7).forEachIndexed { idx, asset ->
+                            val isExpanded = expandedSymbol == asset.symbol || idx == 0
+                            val (volColor, volBg) = when (asset.volatilityZone) {
+                                "OPTIMAL" -> CallEmerald to CallEmeraldDim
+                                "HIGH_RISK" -> PutCrimson to PutCrimsonDim
+                                "LOW_SQUEEZE" -> AmberPractice to AmberPracticeDim
+                                else -> AiCyan to AiCyanDim
+                            }
                             Surface(
                                 onClick = {
-                                    btSymbol = asset.symbol
-                                    onSelectAssetForTerminal(asset.symbol)
+                                    expandedSymbol = if (expandedSymbol == asset.symbol) null else asset.symbol
                                 },
-                                color = if (idx == 0) AiCyanDim.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                                color = if (idx == 0) AiCyanDim.copy(alpha = 0.40f) else MaterialTheme.colorScheme.surface,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, if (idx == 0) AiCyan else SubtleBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("recommended_asset_${asset.symbol}"),
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -136,14 +208,25 @@ fun AssetsBacktestScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 style = MaterialTheme.typography.titleMedium,
                                             )
-                                            Spacer(Modifier.width(8.dp))
+                                            Spacer(Modifier.width(6.dp))
                                             Surface(
-                                                color = if (asset.isOtc) AiCyanDim else MaterialTheme.colorScheme.surfaceVariant,
+                                                color = ElevatedCard,
                                                 shape = RoundedCornerShape(6.dp),
+                                                border = BorderStroke(1.dp, SubtleBorder),
                                             ) {
                                                 Text(
-                                                    text = if (asset.isOpen247) "OTC 24/7" else "BINARY",
-                                                    color = if (asset.isOtc) AiCyan else TextSecondary,
+                                                    text = asset.recommendedTimeframe,
+                                                    color = AiCyan,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(color = volBg, shape = RoundedCornerShape(6.dp)) {
+                                                Text(
+                                                    text = asset.volatilityZone,
+                                                    color = volColor,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
@@ -151,12 +234,85 @@ fun AssetsBacktestScreen(
                                         }
                                         DecisionBadge(asset.signalPreview)
                                     }
+
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Payout: ${asset.payoutPercent.toInt()}%", style = MaterialTheme.typography.labelMedium, color = CallEmerald)
-                                        Text("จัดสรรพอร์ต: ${asset.allocationWeight}%", style = MaterialTheme.typography.labelMedium, color = AiCyan)
-                                        Text("Score: ${asset.suitabilityScore}", style = MaterialTheme.typography.labelMedium, color = TextPrimaryColorFallback())
+                                        Text(
+                                            text = "Score: ${asset.suitabilityScore}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AiCyan,
+                                        )
+                                        Text(
+                                            text = "Hist WR: ${"%.1f".format(asset.historicalWinRate * 100)}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (asset.historicalWinRate >= 0.55) CallEmerald else AmberPractice,
+                                        )
+                                        Text(
+                                            text = "Payout: ${asset.payoutPercent.toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = CallEmerald,
+                                        )
                                     }
-                                    Text(asset.reason, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+
+                                    AnimatedVisibility(visible = isExpanded) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                MetricPill(
+                                                    "ATR%",
+                                                    "${"%.3f".format(asset.atrPct)}%",
+                                                    volColor,
+                                                    Modifier.weight(1f),
+                                                )
+                                                MetricPill(
+                                                    "Session WR",
+                                                    "${"%.1f".format(asset.sessionWinRate * 100)}%",
+                                                    AiCyan,
+                                                    Modifier.weight(1f),
+                                                )
+                                                MetricPill(
+                                                    "PF (n=${asset.historicalSampleCount})",
+                                                    "${"%.2f".format(asset.historicalProfitFactor)}",
+                                                    if (asset.historicalProfitFactor >= 1.2) CallEmerald else TextSecondary,
+                                                    Modifier.weight(1f),
+                                                )
+                                            }
+                                            Text(
+                                                text = "Noise Wick/Body: ${"%.2f".format(asset.wickToBodyRatio)} | จัดสรรพอร์ต: ${asset.allocationWeight}% | กลยุทธ์: ${asset.recommendedStrategy} (${asset.marketRegime})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
+                                            )
+                                        }
+                                    }
+
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                btSymbol = asset.symbol
+                                                btTimeframe = asset.recommendedTimeframe
+                                                btPayout = asset.payoutPercent
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("load_backtest_${asset.symbol}"),
+                                        ) {
+                                            Text("ส่งเข้า Backtest")
+                                        }
+                                        Button(
+                                            onClick = {
+                                                btSymbol = asset.symbol
+                                                btTimeframe = asset.recommendedTimeframe
+                                                onSelectAssetForTerminal(asset.symbol, asset.recommendedTimeframe)
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = CallEmerald, contentColor = ObsidianCanvas),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("open_terminal_${asset.symbol}"),
+                                        ) {
+                                            Text("เปิดใน Terminal", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -209,8 +365,11 @@ fun AssetsBacktestScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("1m", "5m", "15m").forEach { tf ->
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("1m", "2m", "5m", "15m").forEach { tf ->
                             FilterChip(
                                 selected = btTimeframe == tf,
                                 onClick = { btTimeframe = tf },

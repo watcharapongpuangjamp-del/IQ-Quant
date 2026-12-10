@@ -108,6 +108,28 @@ data class AssetRecommendationDto(
     @Json(name = "signal_preview") val signalPreview: String,
     val probability: Double,
     val reason: String,
+    @Json(name = "atr_pct") val atrPct: Double = 0.0,
+    @Json(name = "bb_width_pct") val bbWidthPct: Double = 0.0,
+    @Json(name = "wick_to_body_ratio") val wickToBodyRatio: Double = 1.0,
+    @Json(name = "volatility_zone") val volatilityZone: String = "MODERATE",
+    @Json(name = "volatility_score") val volatilityScore: Double = 50.0,
+    @Json(name = "historical_win_rate") val historicalWinRate: Double = 0.0,
+    @Json(name = "historical_profit_factor") val historicalProfitFactor: Double = 0.0,
+    @Json(name = "historical_expectancy") val historicalExpectancy: Double = 0.0,
+    @Json(name = "historical_sample_count") val historicalSampleCount: Int = 0,
+    @Json(name = "session_window") val sessionWindow: String = "",
+    @Json(name = "session_win_rate") val sessionWinRate: Double = 0.0,
+)
+
+@JsonClass(generateAdapter = true)
+data class OtcScanReportDto(
+    @Json(name = "session_window") val sessionWindow: String = "",
+    @Json(name = "scanned_timeframes") val scannedTimeframes: List<String> = emptyList(),
+    @Json(name = "otc_only") val otcOnly: Boolean = true,
+    @Json(name = "best_overall_symbol") val bestOverallSymbol: String? = null,
+    @Json(name = "best_overall_timeframe") val bestOverallTimeframe: String? = null,
+    @Json(name = "generated_at_utc") val generatedAtUtc: String = "",
+    val recommendations: List<AssetRecommendationDto> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from app.analysis.otc_scanner import OtcVolatilityScanner, get_ict_session_window
 from app.core.models import (
     AccountMode,
     BacktestRequest,
@@ -20,6 +21,7 @@ from app.core.models import (
     SignalResponse,
     TradeAuthorizeRequest,
     TradeDecision,
+    VolatilityZone,
 )
 from app.indicators.engine import TechnicalAnalysisEngine
 from app.main import app
@@ -189,4 +191,37 @@ def test_broker_auth_endpoints_do_not_fake_login(monkeypatch):
     logout_res = client.post("/api/v1/broker/logout")
     assert logout_res.status_code == 200
     assert logout_res.json()["status"] == "SIGNED_OUT"
+
+
+def test_otc_volatility_and_session_scanner():
+    feed = MarketDataFeed()
+    ta = TechnicalAnalysisEngine()
+    strat = StrategyEngine()
+    ml = MLModelPipeline()
+    sig = AISignalEngine(strat, ml)
+    scanner = OtcVolatilityScanner(feed, ta, strat, sig)
+
+    bucket_id, label = get_ict_session_window(1733800000)
+    assert bucket_id in (0, 1, 2, 3)
+    assert "ICT" in label
+
+    report = scanner.scan(timeframe="1m", scan_all_tf=True, otc_only=True)
+    assert report.otc_only is True
+    assert report.scanned_timeframes == ["1m", "2m", "5m", "15m"]
+    assert len(report.recommendations) >= 5
+    assert all(rec.is_otc for rec in report.recommendations)
+    assert all(rec.volatility_zone in tuple(VolatilityZone) for rec in report.recommendations)
+    assert all(rec.historical_sample_count >= 0 for rec in report.recommendations)
+
+    # Top recommendations should be sorted descending by suitability_score
+    scores = [rec.suitability_score for rec in report.recommendations]
+    assert scores == sorted(scores, reverse=True)
+
+    client = TestClient(app)
+    res = client.get("/api/v1/assets/otc-scanner?timeframe=1m&scan_all_tf=true&otc_only=true")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["best_overall_symbol"] == body["recommendations"][0]["symbol"]
+    assert body["otc_only"] is True
+
 

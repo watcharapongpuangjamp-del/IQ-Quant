@@ -5,6 +5,7 @@ import com.example.data.remote.BacktestResultDto
 import com.example.data.remote.BrokerSessionResponseDto
 import com.example.data.remote.FastApiClientFactory
 import com.example.data.remote.OrderRecordDto
+import com.example.data.remote.OtcScanReportDto
 import com.example.data.remote.SignalDto
 import com.example.domain.RealModeChecklist
 import com.example.security.IqSessionEncryptedStore
@@ -226,5 +227,60 @@ class ExampleUnitTest {
         assertEquals("BRIDGE_UNCONFIGURED", unconfigured!!.status)
         assertNull(unconfigured.sessionToken)
         assertFalse(unconfigured.realVerified)
+    }
+
+    @Test
+    fun `moshi adapter parses OtcScanReportDto with volatility and session metrics`() {
+        val json = """
+            {
+              "session_window": "12:00-18:00 ICT (London Overlap OTC)",
+              "scanned_timeframes": ["1m", "2m", "5m", "15m"],
+              "otc_only": true,
+              "best_overall_symbol": "EURUSD-OTC",
+              "best_overall_timeframe": "5m",
+              "generated_at_utc": "2026-12-10T07:00:00Z",
+              "recommendations": [
+                {
+                  "symbol": "EURUSD-OTC",
+                  "display_name": "EUR/USD (OTC)",
+                  "market_type": "OTC_24_7",
+                  "is_otc": true,
+                  "is_open_24_7": true,
+                  "payout_percent": 89.0,
+                  "allocation_weight": 38.5,
+                  "suitability_score": 82.4,
+                  "recommended_strategy": "EMA Trend Following",
+                  "recommended_timeframe": "5m",
+                  "market_regime": "STRONG_TREND",
+                  "current_price": 1.0845,
+                  "signal_preview": "CALL",
+                  "probability": 0.64,
+                  "reason": "Vol OPTIMAL | Hist WR 62.5%",
+                  "atr_pct": 0.085,
+                  "bb_width_pct": 0.24,
+                  "wick_to_body_ratio": 1.15,
+                  "volatility_zone": "OPTIMAL",
+                  "volatility_score": 86.2,
+                  "historical_win_rate": 0.625,
+                  "historical_profit_factor": 1.68,
+                  "historical_expectancy": 0.21,
+                  "historical_sample_count": 24,
+                  "session_window": "12:00-18:00 ICT (London Overlap OTC)",
+                  "session_win_rate": 0.667
+                }
+              ]
+            }
+        """.trimIndent()
+        val report = moshi.adapter(OtcScanReportDto::class.java).fromJson(json)
+        assertNotNull(report)
+        assertEquals("EURUSD-OTC", report!!.bestOverallSymbol)
+        assertEquals("5m", report.bestOverallTimeframe)
+        assertEquals(4, report.scannedTimeframes.size)
+        val first = report.recommendations.first()
+        assertEquals("OPTIMAL", first.volatilityZone)
+        assertEquals(0.085, first.atrPct, 0.0001)
+        assertEquals(0.625, first.historicalWinRate, 0.0001)
+        assertEquals(0.667, first.sessionWinRate, 0.0001)
+        assertEquals(24, first.historicalSampleCount)
     }
 }

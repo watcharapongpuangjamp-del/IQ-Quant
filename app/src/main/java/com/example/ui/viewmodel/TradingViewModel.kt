@@ -17,6 +17,7 @@ import com.example.data.remote.IndicatorSnapshotDto
 import com.example.data.remote.MLModelStatusDto
 import com.example.data.remote.MarketStatusDto
 import com.example.data.remote.OrderRecordDto
+import com.example.data.remote.OtcScanReportDto
 import com.example.data.remote.PerformanceSummaryDto
 import com.example.data.remote.RiskConfigDto
 import com.example.data.remote.RiskMetricsDto
@@ -66,6 +67,9 @@ data class TradingUiState(
     val candles: List<CandleDto> = emptyList(),
     val indicators: IndicatorSnapshotDto? = null,
     val currentSignal: SignalDto? = null,
+    val otcScanReport: OtcScanReportDto? = null,
+    val otcOnlyFilter: Boolean = true,
+    val isScanningOtc: Boolean = false,
     val recommendedAssets: List<AssetRecommendationDto> = emptyList(),
     val strategies: List<StrategyInfoDto> = emptyList(),
     val riskConfig: RiskConfigDto = RiskConfigDto(),
@@ -161,6 +165,12 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
         reconnectSignalStream()
     }
 
+    fun selectAssetAndTimeframe(symbol: String, timeframe: String) {
+        _uiState.update { it.copy(selectedSymbol = symbol, selectedTimeframe = timeframe) }
+        refreshTerminal()
+        reconnectSignalStream()
+    }
+
     fun updateOrderParams(stake: Double, expirySeconds: Int) {
         _uiState.update {
             it.copy(
@@ -244,11 +254,41 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshRecommendedAssets() {
+    fun setOtcOnlyFilter(otcOnly: Boolean) {
+        _uiState.update { it.copy(otcOnlyFilter = otcOnly) }
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            val wasMultiTf = (_uiState.value.otcScanReport?.scannedTimeframes?.size ?: 0) > 1
+            refreshRecommendedAssets(scanAllTf = wasMultiTf)
+        }
+    }
+
+    fun refreshRecommendedAssets(scanAllTf: Boolean = false) {
+        if (_uiState.value.connectionState != ConnectionState.CONNECTED) {
+            _uiState.update { it.copy(actionMessage = "กรุณาเชื่อมต่อ Python FastAPI Server ก่อนสแกนคู่เงิน OTC") }
+            return
+        }
         viewModelScope.launch {
-            repository.fetchRecommendedAssets(_uiState.value.selectedTimeframe)
-                .onSuccess { list -> _uiState.update { it.copy(recommendedAssets = list) } }
-                .onFailure { err -> _uiState.update { it.copy(actionMessage = err.message) } }
+            val tf = _uiState.value.selectedTimeframe
+            val otcOnly = _uiState.value.otcOnlyFilter
+            _uiState.update { it.copy(isScanningOtc = true) }
+            repository.scanOtcAssets(timeframe = tf, scanAllTf = scanAllTf, otcOnly = otcOnly)
+                .onSuccess { report ->
+                    _uiState.update {
+                        it.copy(
+                            otcScanReport = report,
+                            recommendedAssets = report.recommendations,
+                            actionMessage = if (scanAllTf && !report.bestOverallSymbol.isNullOrBlank()) {
+                                "สแกนทุก TF สำเร็จ: อันดับ 1 ${report.bestOverallSymbol} (${report.bestOverallTimeframe})"
+                            } else {
+                                it.actionMessage
+                            },
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(actionMessage = "สแกนคู่เงิน OTC ไม่สำเร็จ: ${err.message}") }
+                }
+            _uiState.update { it.copy(isScanningOtc = false) }
         }
     }
 
