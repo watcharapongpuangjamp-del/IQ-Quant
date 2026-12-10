@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.OrderEntity
@@ -101,11 +102,12 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("open_connection_setup_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("nav_risk_control").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("emergency_stop_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("mode_real_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("emergency_stop_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mode_real_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("nav_assets_backtest").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("run_backtest_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("refresh_allocations_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("run_backtest_button").performScrollTo().assertIsDisplayed()
         assertTrue(true)
     }
 }
