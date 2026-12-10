@@ -251,6 +251,7 @@ class OrderRecord(BaseModel):
     order_id: str
     correlation_id: str
     idempotency_key: str
+    broker_order_id: Optional[str] = None
     symbol: str
     timeframe: str
     account_mode: AccountMode

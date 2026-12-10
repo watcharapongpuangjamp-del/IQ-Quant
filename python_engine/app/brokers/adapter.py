@@ -312,6 +312,213 @@ class IQOptionBridgeAdapter(BrokerAdapter):
             message="ลงชื่อเข้าใช้ IQ Option สำเร็จ",
         )
 
+    async def submit_live_order(
+        self,
+        symbol: str,
+        mode: AccountMode,
+        decision: TradeDecision,
+        stake: float,
+        expiry_seconds: int,
+        reference_price: float,
+        correlation_id: str,
+        idempotency_key: str,
+    ) -> BrokerOrderSubmission:
+        if mode != AccountMode.REAL:
+            return self.submit_binary_order(
+                symbol=symbol,
+                mode=mode,
+                decision=decision,
+                stake=stake,
+                expiry_seconds=expiry_seconds,
+                reference_price=reference_price,
+                correlation_id=correlation_id,
+            )
+
+        if decision == TradeDecision.NO_TRADE:
+            return BrokerOrderSubmission(
+                broker_order_id="",
+                lifecycle=OrderLifecycle.REJECTED,
+                entry_price=reference_price,
+                message="NO_TRADE cannot be submitted to broker",
+            )
+
+        target_bridge = self.bridge_url
+        if not target_bridge or not self.is_real_session_verified() or not self._session_token:
+            return BrokerOrderSubmission(
+                broker_order_id="",
+                lifecycle=OrderLifecycle.REJECTED,
+                entry_price=reference_price,
+                message="REAL broker bridge session is not configured or verified",
+            )
+
+        if stake > self._balances[AccountMode.REAL]:
+            return BrokerOrderSubmission(
+                broker_order_id="",
+                lifecycle=OrderLifecycle.REJECTED,
+                entry_price=reference_price,
+                message="Insufficient REAL account balance",
+            )
+
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                resp = await client.post(
+                    f"{target_bridge}/orders/submit",
+                    headers={"Authorization": f"Bearer {self._session_token}"},
+                    json={
+                        "symbol": symbol,
+                        "mode": mode.value,
+                        "decision": decision.value,
+                        "stake": stake,
+                        "expiry_seconds": expiry_seconds,
+                        "reference_price": reference_price,
+                        "correlation_id": correlation_id,
+                        "idempotency_key": idempotency_key,
+                    },
+                )
+            data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+            if 400 <= resp.status_code < 500:
+                return BrokerOrderSubmission(
+                    broker_order_id=str(data.get("broker_order_id") or ""),
+                    lifecycle=OrderLifecycle.REJECTED,
+                    entry_price=reference_price,
+                    message=str(data.get("detail") or data.get("message") or f"Bridge rejected order (HTTP {resp.status_code})"),
+                )
+            if resp.status_code >= 500:
+                return BrokerOrderSubmission(
+                    broker_order_id=str(data.get("broker_order_id") or ""),
+                    lifecycle=OrderLifecycle.UNKNOWN,
+                    entry_price=reference_price,
+                    message=f"Bridge 5xx ({resp.status_code}); order status UNKNOWN — reconcile before retrying",
+                )
+
+            raw_status = str(data.get("lifecycle") or data.get("status") or "PENDING").upper()
+            lifecycle_map = {
+                "ACCEPTED": OrderLifecycle.ACCEPTED,
+                "SUBMITTED": OrderLifecycle.SUBMITTED,
+                "PENDING": OrderLifecycle.PENDING,
+                "REJECTED": OrderLifecycle.REJECTED,
+                "FAILED": OrderLifecycle.FAILED,
+                "SETTLED": OrderLifecycle.SETTLED,
+                "UNKNOWN": OrderLifecycle.UNKNOWN,
+            }
+            lifecycle = lifecycle_map.get(raw_status, OrderLifecycle.PENDING)
+            broker_order_id = str(data.get("broker_order_id") or "")
+            entry_price = float(data.get("entry_price") or reference_price)
+            if lifecycle in (OrderLifecycle.ACCEPTED, OrderLifecycle.SUBMITTED, OrderLifecycle.PENDING) and not broker_order_id:
+                lifecycle = OrderLifecycle.UNKNOWN
+            return BrokerOrderSubmission(
+                broker_order_id=broker_order_id,
+                lifecycle=lifecycle,
+                entry_price=entry_price,
+                message=str(data.get("message") or f"Bridge live status={lifecycle.value}"),
+            )
+        except Exception as exc:
+            return BrokerOrderSubmission(
+                broker_order_id="",
+                lifecycle=OrderLifecycle.UNKNOWN,
+                entry_price=reference_price,
+                message=f"Bridge transport error ({type(exc).__name__}); status UNKNOWN — do not blindly resubmit",
+            )
+
+    async def reconcile_order(
+        self,
+        broker_order_id: Optional[str],
+        correlation_id: str,
+        mode: AccountMode,
+        stake: float,
+    ) -> BrokerSettlement:
+        if mode != AccountMode.REAL:
+            return BrokerSettlement(
+                lifecycle=OrderLifecycle.UNKNOWN,
+                exit_price=0.0,
+                is_win=None,
+                pnl=0.0,
+                message="Non-REAL reconciliation handled by local ledger",
+            )
+        target_bridge = self.bridge_url
+        if not target_bridge or not self._session_token:
+            return BrokerSettlement(
+                lifecycle=OrderLifecycle.UNKNOWN,
+                exit_price=0.0,
+                is_win=None,
+                pnl=0.0,
+                message="Broker bridge session unavailable for reconciliation",
+            )
+        lookup_id = (broker_order_id or "").strip() or correlation_id.strip()
+        if not lookup_id or "/" in lookup_id or ".." in lookup_id:
+            return BrokerSettlement(
+                lifecycle=OrderLifecycle.UNKNOWN,
+                exit_price=0.0,
+                is_win=None,
+                pnl=0.0,
+                message="Invalid broker order identifier for reconciliation",
+            )
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                resp = await client.get(
+                    f"{target_bridge}/orders/{lookup_id}",
+                    headers={"Authorization": f"Bearer {self._session_token}"},
+                )
+            data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+            if resp.status_code == 404:
+                return BrokerSettlement(
+                    lifecycle=OrderLifecycle.REJECTED,
+                    exit_price=0.0,
+                    is_win=None,
+                    pnl=0.0,
+                    message="Broker reports order not found (404) — safe to treat as not filled",
+                )
+            if resp.status_code >= 400:
+                return BrokerSettlement(
+                    lifecycle=OrderLifecycle.UNKNOWN,
+                    exit_price=0.0,
+                    is_win=None,
+                    pnl=0.0,
+                    message=f"Bridge reconcile HTTP {resp.status_code}",
+                )
+
+            raw_status = str(data.get("lifecycle") or data.get("status") or "PENDING").upper()
+            if raw_status == "SETTLED":
+                exit_price = float(data.get("exit_price") or 0.0)
+                pnl = round(float(data.get("pnl") or 0.0), 2)
+                is_win = data.get("is_win")
+                if is_win is None:
+                    is_win = pnl > 0.0
+                if "real_balance" in data:
+                    self._balances[AccountMode.REAL] = float(data["real_balance"])
+                else:
+                    self._balances[AccountMode.REAL] = round(self._balances[AccountMode.REAL] + pnl, 2)
+                return BrokerSettlement(
+                    lifecycle=OrderLifecycle.SETTLED,
+                    exit_price=exit_price,
+                    is_win=bool(is_win),
+                    pnl=pnl,
+                    message=str(data.get("message") or "Reconciled SETTLED from IQ Option bridge"),
+                )
+            if raw_status in ("REJECTED", "FAILED", "CANCELLED"):
+                return BrokerSettlement(
+                    lifecycle=OrderLifecycle.REJECTED,
+                    exit_price=float(data.get("exit_price") or 0.0),
+                    is_win=False,
+                    pnl=0.0,
+                    message=str(data.get("message") or f"Broker order {raw_status}"),
+                )
+            return BrokerSettlement(
+                lifecycle=OrderLifecycle.PENDING,
+                exit_price=0.0,
+                is_win=None,
+                pnl=0.0,
+                message=str(data.get("message") or f"Broker order still {raw_status}"),
+            )
+        except Exception as exc:
+            return BrokerSettlement(
+                lifecycle=OrderLifecycle.UNKNOWN,
+                exit_price=0.0,
+                is_win=None,
+                pnl=0.0,
+                message=f"Reconciliation error ({type(exc).__name__})",
+            )
+
     def submit_binary_order(
         self,
         symbol: str,

@@ -7,6 +7,9 @@ import com.example.data.remote.FastApiClientFactory
 import com.example.data.remote.OrderRecordDto
 import com.example.data.remote.OtcScanReportDto
 import com.example.data.remote.SignalDto
+import com.example.data.remote.WsMarketPayloadDto
+import com.example.data.remote.WsSystemPayloadDto
+import com.example.data.remote.WsTradingPayloadDto
 import com.example.domain.RealModeChecklist
 import com.example.security.IqSessionEncryptedStore
 import com.example.security.KeystoreVault
@@ -282,5 +285,78 @@ class ExampleUnitTest {
         assertEquals(0.625, first.historicalWinRate, 0.0001)
         assertEquals(0.667, first.sessionWinRate, 0.0001)
         assertEquals(24, first.historicalSampleCount)
+    }
+
+    @Test
+    fun `moshi adapters parse WebSocket market trading and system payloads`() {
+        val marketJson = """
+            {
+              "symbol": "EURUSD-OTC",
+              "timeframe": "1m",
+              "candle": {
+                "timestamp": 1733800000,
+                "open": 1.0840,
+                "high": 1.0850,
+                "low": 1.0835,
+                "close": 1.0848,
+                "volume": 0.0,
+                "is_closed": false
+              }
+            }
+        """.trimIndent()
+        val market = moshi.adapter(WsMarketPayloadDto::class.java).fromJson(marketJson)
+        assertNotNull(market)
+        assertEquals("EURUSD-OTC", market!!.symbol)
+        assertEquals(1.0848, market.candle!!.close, 0.00001)
+
+        val tradingJson = """
+            {
+              "orders": [
+                {
+                  "order_id": "ord-real-9",
+                  "correlation_id": "corr-9",
+                  "idempotency_key": "idem-9",
+                  "broker_order_id": "brk-live-998",
+                  "symbol": "GBPUSD-OTC",
+                  "timeframe": "1m",
+                  "account_mode": "REAL",
+                  "decision": "PUT",
+                  "strategy": "RSI Reversal",
+                  "stake_amount": 15.0,
+                  "payout_percent": 87.0,
+                  "entry_price": 1.2740,
+                  "expiry_seconds": 60,
+                  "probability": 0.61,
+                  "confidence": 0.78,
+                  "lifecycle": "PENDING",
+                  "pnl": 0.0,
+                  "pipeline_trace": [],
+                  "created_at": "2026-12-10T08:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val trading = moshi.adapter(WsTradingPayloadDto::class.java).fromJson(tradingJson)
+        assertNotNull(trading)
+        assertEquals(1, trading!!.orders.size)
+        assertEquals("brk-live-998", trading.orders.first().brokerOrderId)
+        assertEquals("PENDING", trading.orders.first().lifecycle)
+
+        val systemJson = """
+            {
+              "status": "ok",
+              "emergency_stop": false,
+              "practice_balance": 9950.0,
+              "real_balance": 420.5,
+              "real_verified": true,
+              "broker_status": "VERIFIED",
+              "utc": "2026-12-10T08:00:01Z"
+            }
+        """.trimIndent()
+        val sys = moshi.adapter(WsSystemPayloadDto::class.java).fromJson(systemJson)
+        assertNotNull(sys)
+        assertTrue(sys!!.realVerified)
+        assertEquals("VERIFIED", sys.brokerStatus)
+        assertEquals(420.5, sys.realBalance, 0.001)
     }
 }

@@ -81,6 +81,9 @@ interface FastApiService {
     @GET("api/v1/trading/orders")
     suspend fun listOrders(@Query("account_mode") accountMode: String? = null): List<OrderRecordDto>
 
+    @POST("api/v1/trading/orders/{orderId}/reconcile")
+    suspend fun reconcileOrder(@Path("orderId") orderId: String): OrderRecordDto
+
     @GET("api/v1/trading/performance")
     suspend fun getPerformance(@Query("account_mode") accountMode: String): PerformanceSummaryDto
 
@@ -117,6 +120,13 @@ class FastApiClientFactory {
         .addLast(KotlinJsonAdapterFactory())
         .build()
 
+    private val wsOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     fun buildService(baseUrl: String, bearerToken: String): FastApiService {
         val normalizedUrl = normalizeHttpBaseUrl(baseUrl)
         val client = OkHttpClient.Builder()
@@ -152,15 +162,11 @@ class FastApiClientFactory {
             .trimEnd('/')
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
-        val client = OkHttpClient.Builder()
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(15, TimeUnit.SECONDS)
-            .build()
         val reqBuilder = Request.Builder().url("$wsBase$path")
         if (bearerToken.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer $bearerToken")
         }
-        return client.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
+        return wsOkHttpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatusChanged(true, null)
             }

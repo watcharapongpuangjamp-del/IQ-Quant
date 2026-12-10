@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from app.core.models import (
     AssetRecommendation,
@@ -10,6 +10,9 @@ from app.core.models import (
     StrategyInfo,
     TradeDecision,
 )
+
+if TYPE_CHECKING:
+    from app.persistence.sqlite_store import QuantSqliteStore
 
 
 @dataclass
@@ -24,7 +27,8 @@ class StrategyEvaluation:
 class StrategyEngine:
     """Modular 8-strategy selector and Auto Asset Allocator for Binary & OTC 24/7."""
 
-    def __init__(self) -> None:
+    def __init__(self, store: Optional[QuantSqliteStore] = None) -> None:
+        self._store = store
         self._strategies: Dict[str, StrategyInfo] = {
             "ema_trend": StrategyInfo(
                 id="ema_trend",
@@ -145,6 +149,13 @@ class StrategyEngine:
                 risk_notes="คืนค่า NO TRADE ทันทีเมื่อ Regime เป็น UNKNOWN หรือความผันผวนสูงเกินไป",
             ),
         }
+        if self._store is not None:
+            saved = self._store.load_strategies()
+            for sid, strat in list(self._strategies.items()):
+                if sid in saved:
+                    self._strategies[sid] = strat.model_copy(update=saved[sid])
+                else:
+                    self._store.save_strategy(strat)
 
     def list_strategies(self) -> List[StrategyInfo]:
         return list(self._strategies.values())
@@ -155,13 +166,15 @@ class StrategyEngine:
         current = self._strategies[strategy_id]
         updated = current.model_copy(update={"enabled": enabled})
         self._strategies[strategy_id] = updated
+        if self._store is not None:
+            self._store.save_strategy(updated)
         return updated
 
     def update_strategy_metrics(
         self, strategy_id: str, win_rate: float, profit_factor: float, max_drawdown: float, sample_count: int, expected_value: float
     ) -> None:
         if strategy_id in self._strategies:
-            self._strategies[strategy_id] = self._strategies[strategy_id].model_copy(
+            updated = self._strategies[strategy_id].model_copy(
                 update={
                     "win_rate": round(win_rate, 4),
                     "profit_factor": round(profit_factor, 4),
@@ -170,6 +183,9 @@ class StrategyEngine:
                     "expected_value": round(expected_value, 4),
                 }
             )
+            self._strategies[strategy_id] = updated
+            if self._store is not None:
+                self._store.save_strategy(updated)
 
     def select_best_strategy(self, regime: MarketRegime) -> StrategyInfo:
         enabled = [s for s in self._strategies.values() if s.enabled]

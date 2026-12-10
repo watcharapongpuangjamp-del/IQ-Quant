@@ -251,7 +251,7 @@ fun TerminalScreen(
             }
         }
 
-        // Candlestick Chart
+        // Candlestick Chart & Live WebSocket Channels
         item {
             TerminalCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -262,10 +262,40 @@ fun TerminalScreen(
                     ) {
                         Text("กราฟแท่งเทียน & แนวรับ/ต้าน", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = if (state.wsSignalsConnected) "WS LIVE" else "REST SYNC",
-                            color = if (state.wsSignalsConnected) CallEmerald else TextMuted,
+                            text = if (state.wsMarketConnected || state.wsSignalsConnected) "WS LIVE" else "REST SYNC",
+                            color = if (state.wsMarketConnected || state.wsSignalsConnected) CallEmerald else TextMuted,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                         )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ws_status_strip"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "MKT" to state.wsMarketConnected,
+                            "SIG" to state.wsSignalsConnected,
+                            "TRD" to state.wsTradingConnected,
+                            "SYS" to state.wsSystemConnected,
+                        ).forEach { (label, active) ->
+                            Surface(
+                                color = if (active) CallEmerald.copy(alpha = 0.16f) else ObsidianCanvas,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, if (active) CallEmerald else SubtleBorder),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = if (active) "$label • ON" else "$label • OFF",
+                                    color = if (active) CallEmerald else TextMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     }
                     CandlestickTerminalChart(candles = state.candles, indicators = state.indicators)
                 }

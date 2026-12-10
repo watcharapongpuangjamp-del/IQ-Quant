@@ -23,6 +23,11 @@ import com.example.data.remote.RiskConfigDto
 import com.example.data.remote.RiskMetricsDto
 import com.example.data.remote.SignalDto
 import com.example.data.remote.StrategyInfoDto
+import com.example.data.remote.WebSocketCoordinator
+import com.example.data.remote.WsChannel
+import com.example.data.remote.WsMarketPayloadDto
+import com.example.data.remote.WsSystemPayloadDto
+import com.example.data.remote.WsTradingPayloadDto
 import com.example.data.repository.TradingRepository
 import com.example.domain.AccountMode
 import com.example.domain.ConnectionState
@@ -39,7 +44,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import okhttp3.WebSocket
 
 data class BrokerAuthUiState(
     val status: String = "SIGNED_OUT",
@@ -59,7 +63,10 @@ data class TradingUiState(
     val stakeAmount: Double = 10.0,
     val expirySeconds: Int = 60,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
+    val wsMarketConnected: Boolean = false,
     val wsSignalsConnected: Boolean = false,
+    val wsTradingConnected: Boolean = false,
+    val wsSystemConnected: Boolean = false,
     val statusBanner: String = "กรุณาเชื่อมต่อ Custom Python FastAPI Server ในแท็บ Hub -> Server",
     val health: HealthDto? = null,
     val marketStatus: MarketStatusDto? = null,
@@ -93,6 +100,9 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
 
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val signalAdapter = moshi.adapter(SignalDto::class.java)
+    private val marketWsAdapter = moshi.adapter(WsMarketPayloadDto::class.java)
+    private val tradingWsAdapter = moshi.adapter(WsTradingPayloadDto::class.java)
+    private val systemWsAdapter = moshi.adapter(WsSystemPayloadDto::class.java)
 
     private val _uiState = MutableStateFlow(TradingUiState())
     val uiState: StateFlow<TradingUiState> = _uiState.asStateFlow()
@@ -118,7 +128,16 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
         emptyList(),
     )
 
-    private var activeSignalWs: WebSocket? = null
+    private val wsCoordinator = WebSocketCoordinator(viewModelScope) { channel, onMessage, onStatusChanged ->
+        val s = _uiState.value
+        when (channel) {
+            WsChannel.MARKET -> repository.openMarketWebSocket(s.selectedSymbol, s.selectedTimeframe, onMessage, onStatusChanged)
+            WsChannel.SIGNALS -> repository.openSignalWebSocket(s.selectedSymbol, s.selectedTimeframe, onMessage, onStatusChanged)
+            WsChannel.TRADING -> repository.openTradingWebSocket(onMessage, onStatusChanged)
+            WsChannel.SYSTEM -> repository.openSystemWebSocket(onMessage, onStatusChanged)
+        }
+    }
+    private var lastOrderLifecycleHash: Int = 0
 
     init {
         val savedSession = repository.getSavedIqSession()
@@ -156,19 +175,19 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
     fun selectAsset(symbol: String) {
         _uiState.update { it.copy(selectedSymbol = symbol) }
         refreshTerminal()
-        reconnectSignalStream()
+        reconnectMarketAndSignalStreams()
     }
 
     fun selectTimeframe(timeframe: String) {
         _uiState.update { it.copy(selectedTimeframe = timeframe) }
         refreshTerminal()
-        reconnectSignalStream()
+        reconnectMarketAndSignalStreams()
     }
 
     fun selectAssetAndTimeframe(symbol: String, timeframe: String) {
         _uiState.update { it.copy(selectedSymbol = symbol, selectedTimeframe = timeframe) }
         refreshTerminal()
-        reconnectSignalStream()
+        reconnectMarketAndSignalStreams()
     }
 
     fun updateOrderParams(stake: Double, expirySeconds: Int) {
@@ -216,12 +235,16 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
                 refreshStrategiesAndMl()
                 refreshRiskAndPerformance()
                 refreshBrokerSession()
-                reconnectSignalStream()
+                startAllWebSocketStreams()
             }.onFailure { err ->
+                wsCoordinator.stopAll()
                 _uiState.update {
                     it.copy(
                         connectionState = ConnectionState.ERROR,
+                        wsMarketConnected = false,
                         wsSignalsConnected = false,
+                        wsTradingConnected = false,
+                        wsSystemConnected = false,
                         statusBanner = "เชื่อมต่อ FastAPI ไม่สำเร็จ: ${err.message}",
                         actionMessage = "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ — Risk Gate อยู่ในโหมด Fail-Closed",
                         realModeChecklist = it.realModeChecklist.copy(serverConnected = false),
@@ -429,6 +452,31 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
             }.onFailure { err ->
                 _uiState.update { it.copy(actionMessage = "ส่งคำสั่งไม่สำเร็จ: ${err.message}") }
             }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun reconcileOrder(orderId: String) {
+        if (_uiState.value.connectionState != ConnectionState.CONNECTED) {
+            _uiState.update { it.copy(actionMessage = "กรุณาเชื่อมต่อ FastAPI Server ก่อนตรวจสอบสถานะออเดอร์") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            repository.reconcileOrder(orderId)
+                .onSuccess { updated ->
+                    _uiState.update {
+                        it.copy(
+                            lastOrder = updated,
+                            actionMessage = "Reconcile ${updated.symbol}: ${updated.lifecycle}" +
+                                (if (updated.lifecycle == "SETTLED") " (${"%+.2f".format(updated.pnl)}$)" else ""),
+                        )
+                    }
+                    refreshRiskAndPerformance()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(actionMessage = "Reconcile ไม่สำเร็จ: ${err.message}") }
+                }
             _uiState.update { it.copy(isBusy = false) }
         }
     }
@@ -708,27 +756,107 @@ class TradingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun reconnectSignalStream() {
-        activeSignalWs?.close(1000, "Switching stream")
-        val s = _uiState.value
-        viewModelScope.launch {
-            activeSignalWs = repository.openSignalWebSocket(
-                symbol = s.selectedSymbol,
-                timeframe = s.selectedTimeframe,
-                onMessage = { rawJson ->
-                    runCatching { signalAdapter.fromJson(rawJson) }.getOrNull()?.let { sig ->
-                        _uiState.update { it.copy(currentSignal = sig) }
+    private fun startAllWebSocketStreams() {
+        reconnectMarketAndSignalStreams()
+        wsCoordinator.startChannel(
+            channel = WsChannel.TRADING,
+            onMessage = { rawJson ->
+                runCatching { tradingWsAdapter.fromJson(rawJson) }.getOrNull()?.let { payload ->
+                    if (payload.orders.isNotEmpty()) {
+                        viewModelScope.launch {
+                            repository.upsertOrdersFromStream(payload.orders)
+                            val newHash = payload.orders.map { "${it.orderId}:${it.lifecycle}:${it.pnl}" }.hashCode()
+                            if (newHash != lastOrderLifecycleHash) {
+                                lastOrderLifecycleHash = newHash
+                                refreshRiskAndPerformance()
+                            }
+                        }
                     }
-                },
-                onStatusChanged = { connected, _ ->
-                    _uiState.update { it.copy(wsSignalsConnected = connected) }
-                },
-            )
-        }
+                }
+            },
+            onStatusChanged = { connected, _ ->
+                _uiState.update { it.copy(wsTradingConnected = connected) }
+            },
+        )
+        wsCoordinator.startChannel(
+            channel = WsChannel.SYSTEM,
+            onMessage = { rawJson ->
+                runCatching { systemWsAdapter.fromJson(rawJson) }.getOrNull()?.let { sys ->
+                    _uiState.update { state ->
+                        val updatedMarket = (state.marketStatus ?: MarketStatusDto()).copy(
+                            status = "ONLINE",
+                            practiceBalance = sys.practiceBalance,
+                            realBalance = sys.realBalance,
+                            realVerified = sys.realVerified,
+                            serverUtc = sys.utc,
+                        )
+                        state.copy(
+                            marketStatus = updatedMarket,
+                            riskConfig = state.riskConfig.copy(emergencyStopActive = sys.emergencyStop),
+                            brokerAuth = state.brokerAuth.copy(
+                                status = if (sys.brokerStatus.isNotBlank()) sys.brokerStatus else state.brokerAuth.status,
+                            ),
+                            realModeChecklist = state.realModeChecklist.copy(
+                                serverConnected = true,
+                                brokerSessionVerified = sys.realVerified,
+                                emergencyStopClear = !sys.emergencyStop,
+                            ),
+                        )
+                    }
+                }
+            },
+            onStatusChanged = { connected, _ ->
+                _uiState.update { it.copy(wsSystemConnected = connected) }
+            },
+        )
+    }
+
+    private fun reconnectMarketAndSignalStreams() {
+        wsCoordinator.startChannel(
+            channel = WsChannel.MARKET,
+            onMessage = { rawJson ->
+                runCatching { marketWsAdapter.fromJson(rawJson) }.getOrNull()?.let { payload ->
+                    val candle = payload.candle ?: return@let
+                    val curState = _uiState.value
+                    if (payload.symbol == curState.selectedSymbol && payload.timeframe == curState.selectedTimeframe) {
+                        _uiState.update { state ->
+                            val updatedCandles = state.candles.toMutableList()
+                            val lastIdx = updatedCandles.indexOfLast { it.timestamp == candle.timestamp }
+                            if (lastIdx >= 0) {
+                                updatedCandles[lastIdx] = candle
+                            } else if (updatedCandles.isEmpty() || candle.timestamp > updatedCandles.last().timestamp) {
+                                updatedCandles.add(candle)
+                                if (updatedCandles.size > 160) {
+                                    updatedCandles.removeAt(0)
+                                }
+                            }
+                            state.copy(candles = updatedCandles)
+                        }
+                        viewModelScope.launch {
+                            repository.upsertCandleFromStream(payload.symbol, payload.timeframe, candle)
+                        }
+                    }
+                }
+            },
+            onStatusChanged = { connected, _ ->
+                _uiState.update { it.copy(wsMarketConnected = connected) }
+            },
+        )
+        wsCoordinator.startChannel(
+            channel = WsChannel.SIGNALS,
+            onMessage = { rawJson ->
+                runCatching { signalAdapter.fromJson(rawJson) }.getOrNull()?.let { sig ->
+                    _uiState.update { it.copy(currentSignal = sig) }
+                }
+            },
+            onStatusChanged = { connected, _ ->
+                _uiState.update { it.copy(wsSignalsConnected = connected) }
+            },
+        )
     }
 
     override fun onCleared() {
-        activeSignalWs?.close(1000, "ViewModel cleared")
+        wsCoordinator.stopAll()
         super.onCleared()
     }
 

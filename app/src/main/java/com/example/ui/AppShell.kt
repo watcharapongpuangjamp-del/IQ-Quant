@@ -334,6 +334,7 @@ fun IqQuantAppShell(viewModel: TradingViewModel = viewModel()) {
                                     onRestoreBrokerBiometric = viewModel::restoreBrokerSessionAfterBiometrics,
                                     onRefreshBrokerSession = viewModel::refreshBrokerSession,
                                     onSignOutBroker = viewModel::signOutBroker,
+                                    onReconcileOrder = viewModel::reconcileOrder,
                                 )
                             }
                         }

@@ -3,10 +3,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 import numpy as np
 
 from app.core.models import Candle, MLModelStatus
+
+if TYPE_CHECKING:
+    from app.persistence.sqlite_store import QuantSqliteStore
 
 
 @dataclass
@@ -33,11 +36,50 @@ class MLModelPipeline:
     - Model registry, drift monitoring, and rollback
     """
 
-    def __init__(self) -> None:
+    def __init__(self, store: Optional[QuantSqliteStore] = None) -> None:
+        self._store = store
         self._registry: List[TrainedModelRecord] = []
         self._active_index: int = -1
         self._recent_outcomes: List[Tuple[float, int]] = []
-        self._seed_baseline_model()
+        if self._store is not None:
+            saved_models, active_idx = self._store.load_ml_models()
+            for m in saved_models:
+                self._registry.append(
+                    TrainedModelRecord(
+                        model_id=m["model_id"],
+                        version=m["version"],
+                        algorithm=m["algorithm"],
+                        dataset_version=m["dataset_version"],
+                        weights=np.array(m["weights"], dtype=float),
+                        bias=m["bias"],
+                        platt_a=m["platt_a"],
+                        platt_b=m["platt_b"],
+                        in_sample_acc=m["in_sample_acc"],
+                        oos_acc=m["oos_acc"],
+                        brier_score=m["brier_score"],
+                        trained_at=m["trained_at"],
+                    )
+                )
+            self._active_index = active_idx
+            self._recent_outcomes = self._store.load_ml_outcomes(200)
+        if not self._registry:
+            self._seed_baseline_model()
+
+    def _model_to_dict(self, rec: TrainedModelRecord) -> dict:
+        return {
+            "model_id": rec.model_id,
+            "version": rec.version,
+            "algorithm": rec.algorithm,
+            "dataset_version": rec.dataset_version,
+            "weights": [float(x) for x in rec.weights.tolist()],
+            "bias": float(rec.bias),
+            "platt_a": float(rec.platt_a),
+            "platt_b": float(rec.platt_b),
+            "in_sample_acc": float(rec.in_sample_acc),
+            "oos_acc": float(rec.oos_acc),
+            "brier_score": float(rec.brier_score),
+            "trained_at": rec.trained_at,
+        }
 
     def _seed_baseline_model(self) -> None:
         baseline = TrainedModelRecord(
@@ -56,6 +98,8 @@ class MLModelPipeline:
         )
         self._registry.append(baseline)
         self._active_index = 0
+        if self._store is not None:
+            self._store.save_ml_model(self._model_to_dict(baseline), is_active=True)
 
     @staticmethod
     def extract_features_no_leakage(candles: List[Candle], idx: int) -> np.ndarray:
@@ -148,8 +192,11 @@ class MLModelPipeline:
         )
         self._registry.append(rec)
         # Only promote automatically if OOS accuracy beats random + acceptable Brier
-        if oos_acc >= 0.52 and brier <= 0.27:
+        promoted = oos_acc >= 0.52 and brier <= 0.27
+        if promoted:
             self._active_index = len(self._registry) - 1
+        if self._store is not None:
+            self._store.save_ml_model(self._model_to_dict(rec), is_active=promoted)
         return rec
 
     @staticmethod
@@ -182,11 +229,16 @@ class MLModelPipeline:
         self._recent_outcomes.append((predicted_prob, 1 if actual_win else 0))
         if len(self._recent_outcomes) > 200:
             self._recent_outcomes.pop(0)
+        if self._store is not None:
+            self._store.append_ml_outcome(predicted_prob, actual_win)
 
     def rollback(self) -> Optional[str]:
         if self._active_index > 0:
             self._active_index -= 1
-            return self._registry[self._active_index].version
+            active_rec = self._registry[self._active_index]
+            if self._store is not None:
+                self._store.set_active_ml_model(active_rec.model_id)
+            return active_rec.version
         return None
 
     def get_status(self) -> MLModelStatus:

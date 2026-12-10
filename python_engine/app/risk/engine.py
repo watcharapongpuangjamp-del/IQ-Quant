@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import Dict, Set
+from typing import TYPE_CHECKING, Dict, Optional, Set
 
 from app.core.models import (
     AccountMode,
@@ -12,6 +12,9 @@ from app.core.models import (
     TradeDecision,
 )
 
+if TYPE_CHECKING:
+    from app.persistence.sqlite_store import QuantSqliteStore
+
 
 class RiskEngine:
     """
@@ -19,7 +22,8 @@ class RiskEngine:
     AI Signal Engine cannot override or bypass this module.
     """
 
-    def __init__(self, initial_config: RiskConfig | None = None) -> None:
+    def __init__(self, initial_config: RiskConfig | None = None, store: Optional[QuantSqliteStore] = None) -> None:
+        self._store = store
         self._config = initial_config or RiskConfig()
         self._seen_idempotency_keys: Set[str] = set()
         self._daily_pnl_by_mode: Dict[AccountMode, float] = {
@@ -47,21 +51,56 @@ class RiskEngine:
             AccountMode.PRACTICE: 0.0,
             AccountMode.REAL: 0.0,
         }
+        if self._store is not None:
+            saved_cfg = self._store.load_risk_config()
+            if saved_cfg is not None:
+                self._config = saved_cfg
+            else:
+                self._store.save_risk_config(self._config)
+            self._seen_idempotency_keys = self._store.load_idempotency_keys()
+            saved_states = self._store.load_risk_runtime_states()
+            for mode, state in saved_states.items():
+                self._daily_pnl_by_mode[mode] = state["daily_pnl"]
+                self._peak_equity_by_mode[mode] = state["peak_equity"]
+                self._current_equity_by_mode[mode] = state["current_equity"]
+                self._consecutive_losses_by_mode[mode] = state["consecutive_losses"]
+                self._cooldown_until_ts = max(self._cooldown_until_ts, state["cooldown_until_ts"])
+                self._open_positions_by_mode[mode] = state["open_positions"]
+                self._open_exposure_by_mode[mode] = state["open_exposure"]
+
+    def _persist_state(self, mode: AccountMode) -> None:
+        if self._store is None:
+            return
+        self._store.save_risk_runtime_state(
+            mode=mode,
+            daily_pnl=self._daily_pnl_by_mode[mode],
+            peak_equity=self._peak_equity_by_mode[mode],
+            current_equity=self._current_equity_by_mode[mode],
+            consecutive_losses=self._consecutive_losses_by_mode[mode],
+            cooldown_until_ts=self._cooldown_until_ts,
+            open_positions=self._open_positions_by_mode[mode],
+            open_exposure=self._open_exposure_by_mode[mode],
+        )
 
     def get_config(self) -> RiskConfig:
         return self._config
 
     def update_config(self, new_config: RiskConfig) -> RiskConfig:
         self._config = new_config
+        if self._store is not None:
+            self._store.save_risk_config(self._config)
         return self._config
 
     def trigger_emergency_stop(self, active: bool) -> RiskConfig:
         self._config = self._config.model_copy(update={"emergency_stop_active": active})
+        if self._store is not None:
+            self._store.save_risk_config(self._config)
         return self._config
 
     def register_open_position(self, mode: AccountMode, stake: float) -> None:
         self._open_positions_by_mode[mode] += 1
         self._open_exposure_by_mode[mode] += stake
+        self._persist_state(mode)
 
     def record_settlement(self, mode: AccountMode, stake: float, pnl: float, is_win: bool) -> None:
         self._open_positions_by_mode[mode] = max(0, self._open_positions_by_mode[mode] - 1)
@@ -77,6 +116,7 @@ class RiskEngine:
             self._consecutive_losses_by_mode[mode] += 1
             if self._consecutive_losses_by_mode[mode] >= self._config.max_consecutive_losses:
                 self._cooldown_until_ts = time.time() + (self._config.cooldown_minutes_after_losses * 60)
+        self._persist_state(mode)
 
     def current_metrics(self, mode: AccountMode) -> Dict[str, float]:
         peak = max(1.0, self._peak_equity_by_mode[mode])
@@ -206,6 +246,8 @@ class RiskEngine:
 
         if commit_idempotency:
             self._seen_idempotency_keys.add(req.idempotency_key)
+            if self._store is not None:
+                self._store.save_idempotency_key(req.idempotency_key)
 
         return RiskEvaluationResult(
             decision=RiskDecision.APPROVED,

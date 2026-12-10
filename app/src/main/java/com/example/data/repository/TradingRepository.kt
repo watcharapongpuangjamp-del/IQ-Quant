@@ -263,6 +263,42 @@ class TradingRepository(
         orders to perf
     }
 
+    suspend fun reconcileOrder(orderId: String): Result<OrderRecordDto> = runCatching {
+        val updated = buildApi().reconcileOrder(orderId)
+        db.orderDao().insertOrder(updated.toEntity())
+        logAudit(
+            "EXECUTION",
+            "RECONCILE",
+            if (updated.lifecycle == "REJECTED" || updated.lifecycle == "UNKNOWN") "WARN" else "INFO",
+            "Reconciled order ${updated.orderId} (${updated.symbol}) -> ${updated.lifecycle} PnL=${"%+.2f".format(updated.pnl)}",
+            updated.accountMode,
+        )
+        updated
+    }
+
+    suspend fun upsertOrdersFromStream(orders: List<OrderRecordDto>) {
+        if (orders.isEmpty()) return
+        db.orderDao().insertOrders(orders.map { it.toEntity() })
+    }
+
+    suspend fun upsertCandleFromStream(symbol: String, timeframe: String, candle: CandleDto) {
+        db.candleDao().insertCandles(
+            listOf(
+                CandleEntity(
+                    symbol = symbol,
+                    timeframe = timeframe,
+                    timestamp = candle.timestamp,
+                    open = candle.open,
+                    high = candle.high,
+                    low = candle.low,
+                    close = candle.close,
+                    volume = candle.volume,
+                    isClosed = candle.isClosed,
+                )
+            )
+        )
+    }
+
     suspend fun runBacktest(request: BacktestRequestDto): Result<BacktestResultDto> = runCatching {
         val res = buildApi().runBacktest(request)
         db.backtestDao().insertBacktest(
@@ -400,13 +436,52 @@ class TradingRepository(
         timeframe: String,
         onMessage: (String) -> Unit,
         onStatusChanged: (Boolean, String?) -> Unit,
+    ): WebSocket? = openWebSocketPath(
+        path = "/ws/signals?symbol=$symbol&timeframe=$timeframe",
+        onMessage = onMessage,
+        onStatusChanged = onStatusChanged,
+    )
+
+    suspend fun openMarketWebSocket(
+        symbol: String,
+        timeframe: String,
+        onMessage: (String) -> Unit,
+        onStatusChanged: (Boolean, String?) -> Unit,
+    ): WebSocket? = openWebSocketPath(
+        path = "/ws/market?symbol=$symbol&timeframe=$timeframe",
+        onMessage = onMessage,
+        onStatusChanged = onStatusChanged,
+    )
+
+    suspend fun openTradingWebSocket(
+        onMessage: (String) -> Unit,
+        onStatusChanged: (Boolean, String?) -> Unit,
+    ): WebSocket? = openWebSocketPath(
+        path = "/ws/trading",
+        onMessage = onMessage,
+        onStatusChanged = onStatusChanged,
+    )
+
+    suspend fun openSystemWebSocket(
+        onMessage: (String) -> Unit,
+        onStatusChanged: (Boolean, String?) -> Unit,
+    ): WebSocket? = openWebSocketPath(
+        path = "/ws/system",
+        onMessage = onMessage,
+        onStatusChanged = onStatusChanged,
+    )
+
+    private suspend fun openWebSocketPath(
+        path: String,
+        onMessage: (String) -> Unit,
+        onStatusChanged: (Boolean, String?) -> Unit,
     ): WebSocket? {
         val url = vault.getServerUrl()
         if (url.isBlank()) return null
         val token = vault.getServerToken()
         return apiFactory.openWebSocket(
             baseUrl = url,
-            path = "/ws/signals?symbol=$symbol&timeframe=$timeframe",
+            path = path,
             bearerToken = token,
             onMessage = onMessage,
             onStatusChanged = onStatusChanged,

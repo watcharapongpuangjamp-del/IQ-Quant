@@ -225,3 +225,100 @@ def test_otc_volatility_and_session_scanner():
     assert body["otc_only"] is True
 
 
+def test_sqlite_persistence_survives_engine_reinstantiation(tmp_path):
+    from starlette.websockets import WebSocketDisconnect
+    from app.brokers.adapter import IQOptionBridgeAdapter
+    from app.core.models import OrderLifecycle, RiskConfig
+    from app.execution.pipeline import ExecutionPipeline
+    from app.persistence.sqlite_store import QuantSqliteStore
+
+    db_file = str(tmp_path / "quant_restart.db")
+    store1 = QuantSqliteStore(db_file)
+    feed = MarketDataFeed()
+    ta = TechnicalAnalysisEngine()
+    strat1 = StrategyEngine(store=store1)
+    ml1 = MLModelPipeline(store=store1)
+    candles = feed.get_candles("EURUSD-OTC", "1m", count=180, include_live_bar=False)
+    trained = ml1.train_chronological(candles, dataset_version="ds-sqlite-test")
+    strat1.toggle_strategy("rsi_reversal", False)
+
+    risk1 = RiskEngine(store=store1)
+    risk1.update_config(RiskConfig(max_risk_per_trade_pct=1.5, allow_real_trading=False))
+    broker1 = IQOptionBridgeAdapter()
+    sig1 = AISignalEngine(strat1, ml1)
+    pipe1 = ExecutionPipeline(feed, ta, sig1, risk1, broker1, ml1, store=store1)
+
+    req = TradeAuthorizeRequest(
+        symbol="EURUSD-OTC",
+        timeframe="1m",
+        account_mode=AccountMode.PRACTICE,
+        stake_amount=10.0,
+        expiry_seconds=60,
+        idempotency_key="sqlite-persist-001",
+    )
+    order1 = pipe1.execute_pipeline(req, simulate_settlement=False)
+    assert order1.lifecycle == OrderLifecycle.PENDING
+    store1.close()
+
+    # Re-instantiate all engines from the same SQLite database (simulating server restart)
+    store2 = QuantSqliteStore(db_file)
+    strat2 = StrategyEngine(store=store2)
+    ml2 = MLModelPipeline(store=store2)
+    risk2 = RiskEngine(store=store2)
+    broker2 = IQOptionBridgeAdapter()
+    sig2 = AISignalEngine(strat2, ml2)
+    pipe2 = ExecutionPipeline(feed, ta, sig2, risk2, broker2, ml2, store=store2)
+
+    assert risk2.get_config().max_risk_per_trade_pct == 1.5
+    assert "sqlite-persist-001" in risk2._seen_idempotency_keys
+    assert ml2.get_status().model_version == trained.version
+    assert any(s.id == "rsi_reversal" and not s.enabled for s in strat2.list_strategies())
+
+    reloaded = pipe2.get_orders()
+    assert len(reloaded) == 1
+    assert reloaded[0].order_id == order1.order_id
+    assert reloaded[0].lifecycle == OrderLifecycle.PENDING
+    # Re-sending same idempotency key after restart never duplicates
+    dup = pipe2.execute_pipeline(req, simulate_settlement=True)
+    assert dup.order_id == order1.order_id
+    store2.close()
+
+
+def test_order_reconcile_endpoint_and_websocket_bearer_auth(monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+    from app.core.security import security_manager
+    from app.main import execution_pipeline
+
+    client = TestClient(app)
+    pending_order = execution_pipeline.execute_pipeline(
+        TradeAuthorizeRequest(
+            symbol="EURUSD-OTC",
+            timeframe="1m",
+            account_mode=AccountMode.PRACTICE,
+            stake_amount=10.0,
+            expiry_seconds=60,
+            idempotency_key="reconcile-test-001",
+        ),
+        simulate_settlement=False,
+    )
+    assert pending_order.lifecycle.value == "PENDING"
+
+    rec_res = client.post(f"/api/v1/trading/orders/{pending_order.order_id}/reconcile")
+    assert rec_res.status_code == 200
+    assert rec_res.json()["lifecycle"] == "SETTLED"
+
+    missing_res = client.post("/api/v1/trading/orders/non-existent-id/reconcile")
+    assert missing_res.status_code == 404
+
+    monkeypatch.setattr(security_manager, "_configured_token", "test-ws-secret-token")
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/system", headers={"Authorization": "Bearer wrong-token"}):
+            pass
+
+    with client.websocket_connect("/ws/system", headers={"Authorization": "Bearer test-ws-secret-token"}) as ws:
+        payload = ws.receive_json()
+        assert payload["status"] == "ok"
+        assert "real_verified" in payload
+
+
+

@@ -130,6 +130,7 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("header_account_badge").assertIsDisplayed()
         composeTestRule.onNodeWithTag("top_broker_shortcut").assertIsDisplayed()
         composeTestRule.onNodeWithTag("open_connection_setup_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("ws_status_strip").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("nav_risk_control").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("emergency_stop_button").performScrollTo().assertIsDisplayed()

@@ -38,9 +38,11 @@ from app.execution.pipeline import ExecutionPipeline
 from app.indicators.engine import TechnicalAnalysisEngine
 from app.market_data.feed import ASSET_CATALOG, MarketDataFeed, validate_candles
 from app.ml.pipeline import MLModelPipeline
+from app.persistence.sqlite_store import QuantSqliteStore
 from app.risk.engine import RiskEngine
 from app.signals.engine import AISignalEngine
 from app.simulation.backtester import BacktestEngine
+from app.strategies.selector import StrategyEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("iq_quant")
@@ -51,15 +53,18 @@ app = FastAPI(
     description="Quantitative analysis, AI signal generation, independent risk gate, backtesting, and IQ Option execution bridge.",
 )
 
-# Shared engine singletons
+# Shared engine singletons (backed by persistent SQLite WAL storage)
+sqlite_store = QuantSqliteStore()
 market_feed = MarketDataFeed()
 ta_engine = TechnicalAnalysisEngine()
-strategy_engine = __import__("app.strategies.selector", fromlist=["StrategyEngine"]).StrategyEngine()
-ml_pipeline = MLModelPipeline()
+strategy_engine = StrategyEngine(store=sqlite_store)
+ml_pipeline = MLModelPipeline(store=sqlite_store)
 signal_engine = AISignalEngine(strategy_engine, ml_pipeline)
-risk_engine = RiskEngine()
+risk_engine = RiskEngine(store=sqlite_store)
 broker_adapter = IQOptionBridgeAdapter()
-execution_pipeline = ExecutionPipeline(market_feed, ta_engine, signal_engine, risk_engine, broker_adapter, ml_pipeline)
+execution_pipeline = ExecutionPipeline(
+    market_feed, ta_engine, signal_engine, risk_engine, broker_adapter, ml_pipeline, store=sqlite_store
+)
 backtest_engine = BacktestEngine(market_feed, ta_engine, signal_engine)
 otc_scanner = OtcVolatilityScanner(market_feed, ta_engine, strategy_engine, signal_engine)
 
@@ -238,12 +243,21 @@ async def run_backtest(req: BacktestRequest) -> BacktestResult:
 @app.post("/api/v1/trading/simulation", response_model=OrderRecord, dependencies=[Depends(require_api_auth)])
 async def trade_simulation(req: TradeAuthorizeRequest) -> OrderRecord:
     forced_practice = req.model_copy(update={"account_mode": AccountMode.PRACTICE, "confirm_real_mode": False})
-    return execution_pipeline.execute_pipeline(forced_practice, simulate_settlement=True)
+    return await execution_pipeline.execute_pipeline_async(forced_practice, simulate_settlement=True)
 
 
 @app.post("/api/v1/trading/authorize", response_model=OrderRecord, dependencies=[Depends(require_api_auth)])
 async def trade_authorize(req: TradeAuthorizeRequest) -> OrderRecord:
-    return execution_pipeline.execute_pipeline(req, simulate_settlement=True)
+    should_simulate = req.account_mode == AccountMode.PRACTICE
+    return await execution_pipeline.execute_pipeline_async(req, simulate_settlement=should_simulate)
+
+
+@app.post("/api/v1/trading/orders/{order_id}/reconcile", response_model=OrderRecord, dependencies=[Depends(require_api_auth)])
+async def reconcile_order(order_id: str) -> OrderRecord:
+    updated = await execution_pipeline.reconcile_order(order_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Order not found: {order_id}")
+    return updated
 
 
 @app.get("/api/v1/trading/orders", response_model=List[OrderRecord], dependencies=[Depends(require_api_auth)])
@@ -301,8 +315,9 @@ async def broker_logout() -> BrokerSessionResponse:
 
 @app.websocket("/ws/market")
 async def ws_market(websocket: WebSocket, symbol: str = "EURUSD-OTC", timeframe: str = "1m"):
-    await websocket.accept()
     try:
+        await security_manager.verify_websocket(websocket)
+        await websocket.accept()
         while True:
             candles = market_feed.get_candles(symbol, timeframe, count=5)
             if candles:
@@ -314,8 +329,9 @@ async def ws_market(websocket: WebSocket, symbol: str = "EURUSD-OTC", timeframe:
 
 @app.websocket("/ws/signals")
 async def ws_signals(websocket: WebSocket, symbol: str = "EURUSD-OTC", timeframe: str = "1m"):
-    await websocket.accept()
     try:
+        await security_manager.verify_websocket(websocket)
+        await websocket.accept()
         while True:
             spec = ASSET_CATALOG.get(symbol)
             candles = market_feed.get_candles(symbol, timeframe, count=180)
@@ -330,10 +346,11 @@ async def ws_signals(websocket: WebSocket, symbol: str = "EURUSD-OTC", timeframe
 
 @app.websocket("/ws/trading")
 async def ws_trading(websocket: WebSocket):
-    await websocket.accept()
     try:
+        await security_manager.verify_websocket(websocket)
+        await websocket.accept()
         while True:
-            orders = execution_pipeline.get_orders()[:10]
+            orders = execution_pipeline.get_orders()[:25]
             await websocket.send_json({"orders": [o.model_dump() for o in orders]})
             await asyncio.sleep(3.0)
     except WebSocketDisconnect:
@@ -342,14 +359,17 @@ async def ws_trading(websocket: WebSocket):
 
 @app.websocket("/ws/system")
 async def ws_system(websocket: WebSocket):
-    await websocket.accept()
     try:
+        await security_manager.verify_websocket(websocket)
+        await websocket.accept()
         while True:
             await websocket.send_json({
                 "status": "ok",
                 "emergency_stop": risk_engine.get_config().emergency_stop_active,
                 "practice_balance": broker_adapter.get_balance(AccountMode.PRACTICE),
                 "real_balance": broker_adapter.get_balance(AccountMode.REAL),
+                "real_verified": broker_adapter.is_real_session_verified(),
+                "broker_status": broker_adapter.get_session_status().status.value,
                 "utc": datetime.now(timezone.utc).isoformat(),
             })
             await asyncio.sleep(4.0)

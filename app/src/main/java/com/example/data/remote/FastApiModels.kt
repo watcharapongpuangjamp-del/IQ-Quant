@@ -211,6 +211,7 @@ data class OrderRecordDto(
     @Json(name = "order_id") val orderId: String,
     @Json(name = "correlation_id") val correlationId: String,
     @Json(name = "idempotency_key") val idempotencyKey: String,
+    @Json(name = "broker_order_id") val brokerOrderId: String? = null,
     val symbol: String,
     val timeframe: String,
     @Json(name = "account_mode") val accountMode: String,
@@ -339,5 +340,28 @@ data class BrokerSessionResponseDto(
     @Json(name = "real_balance") val realBalance: Double = 0.0,
     @Json(name = "real_verified") val realVerified: Boolean = false,
     val message: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class WsMarketPayloadDto(
+    val symbol: String,
+    val timeframe: String,
+    val candle: CandleDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WsTradingPayloadDto(
+    val orders: List<OrderRecordDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class WsSystemPayloadDto(
+    val status: String = "ok",
+    @Json(name = "emergency_stop") val emergencyStop: Boolean = false,
+    @Json(name = "practice_balance") val practiceBalance: Double = 0.0,
+    @Json(name = "real_balance") val realBalance: Double = 0.0,
+    @Json(name = "real_verified") val realVerified: Boolean = false,
+    @Json(name = "broker_status") val brokerStatus: String = "SIGNED_OUT",
+    val utc: String = "",
 )
 

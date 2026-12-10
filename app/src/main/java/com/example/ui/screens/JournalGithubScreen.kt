@@ -85,6 +85,7 @@ fun JournalGithubScreen(
     onRestoreBrokerBiometric: () -> Unit,
     onRefreshBrokerSession: () -> Unit,
     onSignOutBroker: () -> Unit,
+    onReconcileOrder: (orderId: String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val biometricAvailable = remember(context) { BiometricSessionHelper.isBiometricAvailable(context) }
@@ -544,32 +545,46 @@ fun JournalGithubScreen(
         } else {
             items(filteredOrders.take(20), key = { it.orderId }) { ord ->
                 TerminalCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${ord.symbol} (${ord.timeframe})", fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(8.dp))
-                                DecisionBadge(ord.decision)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${ord.symbol} (${ord.timeframe})", fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.width(8.dp))
+                                    DecisionBadge(ord.decision)
+                                }
+                                Text(
+                                    "${ord.strategy} • ${ord.lifecycle} • Stake $${"%.2f".format(ord.stakeAmount)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                                ord.errorMessage?.let {
+                                    Text(it, style = MaterialTheme.typography.labelSmall, color = AmberPractice)
+                                }
                             }
                             Text(
-                                "${ord.strategy} • ${ord.lifecycle} • Stake $${"%.2f".format(ord.stakeAmount)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary,
+                                text = "${"%+.2f".format(ord.pnl)}$",
+                                color = if (ord.pnl > 0) CallEmerald else if (ord.pnl < 0) PutCrimson else TextMuted,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
                             )
-                            ord.errorMessage?.let {
-                                Text(it, style = MaterialTheme.typography.labelSmall, color = AmberPractice)
+                        }
+                        if (ord.lifecycle in listOf("PENDING", "ACCEPTED", "SUBMITTED", "UNKNOWN")) {
+                            OutlinedButton(
+                                onClick = { onReconcileOrder(ord.orderId) },
+                                enabled = !state.isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("reconcile_order_${ord.orderId}"),
+                            ) {
+                                Text("Reconcile Order (${ord.lifecycle})")
                             }
                         }
-                        Text(
-                            text = "${"%+.2f".format(ord.pnl)}$",
-                            color = if (ord.pnl > 0) CallEmerald else if (ord.pnl < 0) PutCrimson else TextMuted,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                        )
                     }
                 }
             }

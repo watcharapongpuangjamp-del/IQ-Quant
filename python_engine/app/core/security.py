@@ -6,7 +6,7 @@ import time
 from collections import defaultdict, deque
 from typing import Deque, Dict, Optional
 
-from fastapi import Header, HTTPException, status
+from fastapi import Header, HTTPException, WebSocket, WebSocketDisconnect, status
 
 
 class SecurityManager:
@@ -37,6 +37,20 @@ class SecurityManager:
                 detail="Invalid API Bearer token",
             )
         return "authenticated-client"
+
+    async def verify_websocket(self, websocket: WebSocket) -> str:
+        auth_header = websocket.headers.get("authorization")
+        query_token = websocket.query_params.get("token")
+        candidate = auth_header
+        if not candidate and query_token:
+            candidate = f"Bearer {query_token}"
+        try:
+            client = self.verify_bearer(candidate)
+            self.check_rate_limit(client)
+            return client
+        except HTTPException:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized WebSocket token")
+            raise WebSocketDisconnect(code=status.WS_1008_POLICY_VIOLATION)
 
     def check_rate_limit(self, client_key: str) -> None:
         now = time.monotonic()
